@@ -98,14 +98,30 @@ PFN_vkCmdEndTransformFeedbackEXT p_end_xfb;
 PFN_vkCmdDrawIndirectByteCountEXT p_draw_xfb;
 bool g_divisor = false, g_null = false;
 
-u32 memory_type(u32 bits, VkMemoryPropertyFlags want, VkMemoryPropertyFlags avoid = 0) {
+// Returns a matching memory type index, or ~0u if none fits. Pass 1 relaxes `avoid` / protected / lazy
+// constraints since mobile GPUs do not expose every combination of memory flags for every usage.
+u32 find_memory(u32 bits, VkMemoryPropertyFlags want, VkMemoryPropertyFlags avoid = 0) {
     for (int pass = 0; pass < 2; ++pass)
         for (u32 i = 0; i < g_memory.memoryTypeCount; ++i) {
             auto f = g_memory.memoryTypes[i].propertyFlags;
             if ((bits >> i & 1) && (f & want) == want && (pass || !(f & (avoid | VK_MEMORY_PROPERTY_PROTECTED_BIT | VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT))))
                 return i;
         }
-    die("no such memory");
+    return ~0u;
+}
+u32 memory_type(u32 bits, VkMemoryPropertyFlags want, VkMemoryPropertyFlags avoid = 0) {
+    u32 t = find_memory(bits, want, avoid);
+    if (t == ~0u) die("no such memory");
+    return t;
+}
+// Picks the best host-visible memory type for a shared arena. Prefers cached for readback when available.
+u32 pick_arena_memory(u32 bits, bool want_cached) {
+    u32 t = ~0u;
+    if (want_cached) t = find_memory(bits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+    if (t == ~0u) t = find_memory(bits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+    if (t == ~0u) t = find_memory(bits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    if (t == ~0u) t = find_memory(bits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+    return t;
 }
 
 void init_device() {
@@ -117,15 +133,27 @@ void init_device() {
     u32 n = 1;
     vkEnumeratePhysicalDevices(g_instance, &n, &g_physical);
     if (!n) die("no Vulkan device");
-    vkGetPhysicalDeviceProperties(g_physical, &g_props);
+    VkPhysicalDeviceDriverProperties drv{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+    VkPhysicalDeviceProperties2 props2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &drv};
+    vkGetPhysicalDeviceProperties2(g_physical, &props2);
+    g_props = props2.properties;
     if (g_probe) {
         auto v = g_props.apiVersion;
         printf("gpu %s\nvulkan %u.%u.%u\ndriver %x\n", g_props.deviceName, VK_API_VERSION_MAJOR(v), VK_API_VERSION_MINOR(v),
                VK_API_VERSION_PATCH(v), g_props.driverVersion);
+        if (drv.driverName[0] || drv.driverInfo[0])
+            printf("driver_info %s (%s)\n", drv.driverName, drv.driverInfo);
         fflush(stdout);  // it may crash after this
+    } else if (g_verbose) {
+        auto v = g_props.apiVersion;
+        log("[gpu] %s (vendor %x device %x), Vulkan %u.%u.%u, driver %x (%s: %s)", g_props.deviceName, g_props.vendorID, g_props.deviceID,
+            VK_API_VERSION_MAJOR(v), VK_API_VERSION_MINOR(v), VK_API_VERSION_PATCH(v), g_props.driverVersion, drv.driverName, drv.driverInfo);
     }
     if (g_props.apiVersion < VK_API_VERSION_1_3) die("Vulkan is older than 1.3", int(g_props.apiVersion));
     vkGetPhysicalDeviceMemoryProperties(g_physical, &g_memory);
+    if (g_verbose)
+        for (u32 i = 0; i < g_memory.memoryTypeCount; ++i)
+            log("[gpu] memory type %u: flags %x, heap %u", i, u32(g_memory.memoryTypes[i].propertyFlags), g_memory.memoryTypes[i].heapIndex);
     n = 0;
     vkEnumerateDeviceExtensionProperties(g_physical, nullptr, &n, nullptr);
     std::vector<VkExtensionProperties> have(n);
@@ -196,9 +224,21 @@ void init_device() {
     }
     if (!p_fd) die("no vkGetMemoryFdKHR");
 
-    VkFormatProperties bc7;
+    VkFormatProperties d24{}, d32s8{}, bc4{}, bc7{};
+    vkGetPhysicalDeviceFormatProperties(g_physical, VK_FORMAT_D24_UNORM_S8_UINT, &d24);
+    vkGetPhysicalDeviceFormatProperties(g_physical, VK_FORMAT_D32_SFLOAT_S8_UINT, &d32s8);
+    if (!(d24.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) &&
+        (d32s8.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT)) {
+        // AMD/RDNA-based GPUs (e.g. Samsung Xclipse) omit D24_UNORM_S8_UINT and use D32_SFLOAT_S8_UINT.
+        g_d24_as_d32s8 = true;
+        log("[gpu] D24_UNORM_S8_UINT unavailable, using D32_SFLOAT_S8_UINT");
+    }
+    vkGetPhysicalDeviceFormatProperties(g_physical, VK_FORMAT_BC4_UNORM_BLOCK, &bc4);
+    g_decode_rgtc = !(bc4.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT);
+    if (g_decode_rgtc) log("[gpu] BC4/BC5 unavailable, decoding on CPU");
     vkGetPhysicalDeviceFormatProperties(g_physical, VK_FORMAT_BC7_UNORM_BLOCK, &bc7);
     g_decode_bptc = !(bc7.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT);
+    if (g_decode_bptc) log("[gpu] BC6H/BC7 unavailable, decoding on CPU");
     for (u32 i = 1; i < 132; ++i) {
         Format x = format_of(i);
         u8 r = 0;
@@ -240,26 +280,55 @@ int make_arena(const ArenaRequest& q) {
     Arena a{};
     a.size = q.size;
     a.cached = q.kind == Readback;
+    VkBufferUsageFlags usage = 0x1FF;
+    if (p_begin_xfb) usage |= VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT | VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_COUNTER_BUFFER_BIT_EXT;
     VkExternalMemoryBufferCreateInfo xb{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO, nullptr, kFd};
-    VkBufferCreateInfo bc{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, &xb, 0, q.size, 0x1FF};
-    if (p_begin_xfb) bc.usage |= VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT | VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_COUNTER_BUFFER_BIT_EXT;
+    VkBufferCreateInfo bc{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, &xb, 0, q.size, usage};
     if (vkCreateBuffer(g_dev, &bc, nullptr, &a.buffer)) return -1;
     VkMemoryRequirements r;
     vkGetBufferMemoryRequirements(g_dev, a.buffer, &r);
-    VkExportMemoryAllocateInfo xa{VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO, nullptr, kFd};
-    u32 t = a.cached ? memory_type(r.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT)
-                     : memory_type(r.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+    u32 t = pick_arena_memory(r.memoryTypeBits, a.cached);
+    if (t == ~0u) {
+        // Samsung Xclipse (SPAL driver) reports only non-host-visible DEVICE_LOCAL memory for buffers
+        // created with VkExternalMemoryBufferCreateInfo(OPAQUE_FD), while exporting host-visible memory
+        // bound to a regular buffer succeeds and maps coherently across processes.
+        vkDestroyBuffer(g_dev, a.buffer, nullptr);
+        bc.pNext = nullptr;
+        if (vkCreateBuffer(g_dev, &bc, nullptr, &a.buffer)) return -1;
+        vkGetBufferMemoryRequirements(g_dev, a.buffer, &r);
+        t = pick_arena_memory(r.memoryTypeBits, a.cached);
+        if (g_verbose && t != ~0u) log("[gpu] arena fallback: non-external buffer using memory type %u (bits %x)", t, r.memoryTypeBits);
+    }
+    if (t == ~0u) {
+        vkDestroyBuffer(g_dev, a.buffer, nullptr);
+        die("no memory to share");
+    }
+    // Exported memory is dedicated to its buffer so drivers requiring DEDICATED_ONLY (e.g. Adreno) accept it.
+    VkMemoryDedicatedAllocateInfo ded{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, nullptr, VK_NULL_HANDLE, a.buffer};
+    VkExportMemoryAllocateInfo xa{VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO, &ded, kFd};
     if (g_memory.memoryTypes[t].propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) a.cached = false;
     VkMemoryAllocateInfo ma{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &xa, r.size, t};
     int fd = -1;
-    if (vkAllocateMemory(g_dev, &ma, nullptr, &a.memory)) return -1;
+    if (vkAllocateMemory(g_dev, &ma, nullptr, &a.memory)) {
+        vkDestroyBuffer(g_dev, a.buffer, nullptr);
+        return -1;
+    }
     VK(vkBindBufferMemory(g_dev, a.buffer, a.memory, 0));
     VK(vkMapMemory(g_dev, a.memory, 0, VK_WHOLE_SIZE, 0, reinterpret_cast<void**>(&a.map)));
     VkMemoryGetFdInfoKHR gi{VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR, nullptr, a.memory, kFd};
-    if (p_fd(g_dev, &gi, &fd)) return -1;
+    if (p_fd(g_dev, &gi, &fd)) {
+        vkFreeMemory(g_dev, a.memory, nullptr);
+        vkDestroyBuffer(g_dev, a.buffer, nullptr);
+        return -1;
+    }
     std::lock_guard lk(g_arena_mu);
     u32 n = g_arena_count;
-    if (n >= std::size(g_arenas) - 1) return -1;
+    if (n >= std::size(g_arenas) - 1) {
+        close(fd);
+        vkFreeMemory(g_dev, a.memory, nullptr);
+        vkDestroyBuffer(g_dev, a.buffer, nullptr);
+        return -1;
+    }
     g_arenas[n + 1] = a;  // number 0 is none
     g_arena_count = n + 1;
     return fd;
@@ -1492,7 +1561,9 @@ std::pair<VkBuffer, void*> scratch(u64 size) {
 }
 
 void upload_decoded(const TransferCmd& k, const Image& im) {
-    u32 texel = im.format.decode == 7 ? 4 : 8, bw = (k.w + 3) / 4, bh = (k.h + 3) / 4, row = bw * 4 * texel;
+    u32 texel = im.format.decode == 4 ? 1 : im.format.decode == 5 ? 2 : im.format.decode == 7 ? 4 : 8;
+    u32 block_bytes = im.format.bytes;  // 8 for BC4, 16 for BC5/BC6H/BC7
+    u32 bw = (k.w + 3) / 4, bh = (k.h + 3) / 4, row = bw * 4 * texel;
     auto [buffer, p] = scratch(u64(row) * bh * 4 * k.d);
     auto* to = static_cast<u8*>(p);
     std::vector<u8> line(k.row_pitch);
@@ -1500,12 +1571,24 @@ void upload_decoded(const TransferCmd& k, const Image& im) {
         for (u32 y = 0; y < bh; ++y) {
             memcpy(line.data(), g_arenas[k.at.arena].map + k.at.offset + u64(z) * k.slice_pitch + u64(y) * k.row_pitch, line.size());
             for (u32 x = 0; x < bw; ++x) {
-                u8 a[16][4];
-                u16 h[16][4];
-                if (texel == 4) bptc::decode_bc7(&line[x * 16], a);
-                else bptc::decode_bc6h(&line[x * 16], im.is.format == 96, h);
-                for (u32 i = 0; i < 4; ++i)
-                    memcpy(to + (u64(z) * bh * 4 + y * 4 + i) * row + x * 4 * texel, texel == 4 ? static_cast<void*>(a[i * 4]) : h[i * 4], 4 * texel);
+                const u8* src = &line[x * block_bytes];
+                if (im.format.decode == 4) {
+                    u8 r[16];
+                    bptc::decode_bc4(src, im.is.format == 81, r);
+                    for (u32 i = 0; i < 4; ++i) memcpy(to + (u64(z) * bh * 4 + y * 4 + i) * row + x * 4, r + i * 4, 4);
+                } else if (im.format.decode == 5) {
+                    u8 rg[16][2];
+                    bptc::decode_bc5(src, im.is.format == 84, rg);
+                    for (u32 i = 0; i < 4; ++i) memcpy(to + (u64(z) * bh * 4 + y * 4 + i) * row + x * 8, rg[i * 4], 8);
+                } else if (im.format.decode == 7) {
+                    u8 a[16][4];
+                    bptc::decode_bc7(src, a);
+                    for (u32 i = 0; i < 4; ++i) memcpy(to + (u64(z) * bh * 4 + y * 4 + i) * row + x * 16, a[i * 4], 16);
+                } else {
+                    u16 h[16][4];
+                    bptc::decode_bc6h(src, im.is.format == 96, h);
+                    for (u32 i = 0; i < 4; ++i) memcpy(to + (u64(z) * bh * 4 + y * 4 + i) * row + x * 32, h[i * 4], 32);
+                }
             }
         }
     VkBufferImageCopy r{};
@@ -2201,12 +2284,12 @@ void run(const Command* c) {
 
 int main(int argc, char** argv) {
     prctl(PR_SET_NAME, "pntgpu");
+    g_verbose = getenv("POCKETNT_GPU_LOG") != nullptr;
     if (argc > 1 && !strcmp(argv[1], "--probe")) {
         g_probe = true;
         probe();
     }
     signal(SIGPIPE, SIG_IGN);
-    g_verbose = getenv("POCKETNT_GPU_LOG") != nullptr;
     void* m = mmap(nullptr, kHeader + kRingSize, PROT_READ | PROT_WRITE, MAP_SHARED, 1, 0);
     if (m == MAP_FAILED) return 1;
     g_header = static_cast<Header*>(m);

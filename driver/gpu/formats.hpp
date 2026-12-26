@@ -6,7 +6,9 @@
 
 namespace gpu {
 
+inline bool g_decode_rgtc = false;  // the GPU has no BC4 and BC5 (e.g. Samsung Xclipse stock driver)
 inline bool g_decode_bptc = false;  // the GPU has no BC6H and BC7: their images are of plain texels
+inline bool g_d24_as_d32s8 = false; // the GPU has no D24_UNORM_S8_UINT (e.g. AMD/RDNA-based Xclipse)
 
 struct Format {
     VkFormat color = VK_FORMAT_UNDEFINED;  // as a colour or vertex format
@@ -15,7 +17,7 @@ struct Format {
     uint8_t type = 0;                      // to shaders: 0 float, 1 unsigned, 2 signed
     uint8_t block = 1;
     uint8_t view = 0;                      // 1: alpha reads as one; 2: the depth, 3: the stencil of a depth buffer
-    uint8_t decode = 0;                    // 6 and 7: BC6H and BC7, unpacked on their way
+    uint8_t decode = 0;                    // 4, 5, 6 and 7: BC4, BC5, BC6H and BC7, unpacked on their way
 };
 
 inline Format format_of(uint32_t dxgi) {
@@ -37,8 +39,10 @@ inline Format format_of(uint32_t dxgi) {
     F(38, R16G16_SINT, 4, 2)
     D(39, R32_SFLOAT, D32_SFLOAT, 4, 0, 0) D(40, R32_SFLOAT, D32_SFLOAT, 4, 0, 0) D(41, R32_SFLOAT, D32_SFLOAT, 4, 0, 0)
     F(42, R32_UINT, 4, 1) F(43, R32_SINT, 4, 2)
-    D(44, UNDEFINED, D24_UNORM_S8_UINT, 4, 0, 2) D(45, UNDEFINED, D24_UNORM_S8_UINT, 4, 0, 2) D(46, UNDEFINED, D24_UNORM_S8_UINT, 4, 0, 2)
-    D(47, UNDEFINED, D24_UNORM_S8_UINT, 4, 1, 3)
+    case 44: case 45: case 46:
+        return {VK_FORMAT_UNDEFINED, g_d24_as_d32s8 ? VK_FORMAT_D32_SFLOAT_S8_UINT : VK_FORMAT_D24_UNORM_S8_UINT, 4, 0, 1, 2};
+    case 47:
+        return {VK_FORMAT_UNDEFINED, g_d24_as_d32s8 ? VK_FORMAT_D32_SFLOAT_S8_UINT : VK_FORMAT_D24_UNORM_S8_UINT, 4, 1, 1, 3};
     F(48, R8G8_UNORM, 2, 0) F(49, R8G8_UNORM, 2, 0) F(50, R8G8_UINT, 2, 1) F(51, R8G8_SNORM, 2, 0) F(52, R8G8_SINT, 2, 2)
     D(53, R16_UNORM, D16_UNORM, 2, 0, 0) F(54, R16_SFLOAT, 2, 0) D(55, R16_UNORM, D16_UNORM, 2, 0, 0) D(56, R16_UNORM, D16_UNORM, 2, 0, 0)
     F(57, R16_UINT, 2, 1) F(58, R16_SNORM, 2, 0) F(59, R16_SINT, 2, 2)
@@ -48,8 +52,11 @@ inline Format format_of(uint32_t dxgi) {
     F(70, BC1_RGBA_UNORM_BLOCK, 8, 0, 4) F(71, BC1_RGBA_UNORM_BLOCK, 8, 0, 4) F(72, BC1_RGBA_SRGB_BLOCK, 8, 0, 4)
     F(73, BC2_UNORM_BLOCK, 16, 0, 4) F(74, BC2_UNORM_BLOCK, 16, 0, 4) F(75, BC2_SRGB_BLOCK, 16, 0, 4)
     F(76, BC3_UNORM_BLOCK, 16, 0, 4) F(77, BC3_UNORM_BLOCK, 16, 0, 4) F(78, BC3_SRGB_BLOCK, 16, 0, 4)
-    F(79, BC4_UNORM_BLOCK, 8, 0, 4) F(80, BC4_UNORM_BLOCK, 8, 0, 4) F(81, BC4_SNORM_BLOCK, 8, 0, 4)
-    F(82, BC5_UNORM_BLOCK, 16, 0, 4) F(83, BC5_UNORM_BLOCK, 16, 0, 4) F(84, BC5_SNORM_BLOCK, 16, 0, 4)
+#define R(id, name, plain, bytes, which) \
+    case id: return g_decode_rgtc ? Format{VK_FORMAT_##plain, VK_FORMAT_UNDEFINED, bytes, 0, 4, 0, which} : Format{VK_FORMAT_##name, VK_FORMAT_UNDEFINED, bytes, 0, 4};
+    R(79, BC4_UNORM_BLOCK, R8_UNORM, 8, 4) R(80, BC4_UNORM_BLOCK, R8_UNORM, 8, 4) R(81, BC4_SNORM_BLOCK, R8_SNORM, 8, 4)
+    R(82, BC5_UNORM_BLOCK, R8G8_UNORM, 16, 5) R(83, BC5_UNORM_BLOCK, R8G8_UNORM, 16, 5) R(84, BC5_SNORM_BLOCK, R8G8_SNORM, 16, 5)
+#undef R
     F(85, R5G6B5_UNORM_PACK16, 2, 0) F(86, A1R5G5B5_UNORM_PACK16, 2, 0)
     F(87, B8G8R8A8_UNORM, 4, 0) F(88, B8G8R8A8_UNORM, 4, 0, 1, 1)
     F(90, B8G8R8A8_UNORM, 4, 0) F(91, B8G8R8A8_SRGB, 4, 0) F(92, B8G8R8A8_UNORM, 4, 0, 1, 1) F(93, B8G8R8A8_SRGB, 4, 0, 1, 1)

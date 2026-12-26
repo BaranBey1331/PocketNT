@@ -202,4 +202,46 @@ void decode_bc6h(const uint8_t block[16], bool is_signed, uint16_t out[16][4]) {
     }
 }
 
+void decode_bc4(const uint8_t block[8], bool is_signed, uint8_t out[16]) {
+    int p[8];
+    if (is_signed) {
+        int r0 = int8_t(block[0]), r1 = int8_t(block[1]);
+        if (r0 == -128) r0 = -127;
+        if (r1 == -128) r1 = -127;
+        p[0] = r0;
+        p[1] = r1;
+        if (r0 > r1) {
+            for (int i = 1; i <= 6; ++i) p[i + 1] = ((7 - i) * r0 + i * r1) / 7;
+        } else {
+            for (int i = 1; i <= 4; ++i) p[i + 1] = ((5 - i) * r0 + i * r1) / 5;
+            p[6] = -127;
+            p[7] = 127;
+        }
+    } else {
+        int r0 = block[0], r1 = block[1];
+        p[0] = r0;
+        p[1] = r1;
+        if (r0 > r1) {
+            for (int i = 1; i <= 6; ++i) p[i + 1] = ((7 - i) * r0 + i * r1) / 7;
+        } else {
+            for (int i = 1; i <= 4; ++i) p[i + 1] = ((5 - i) * r0 + i * r1) / 5;
+            p[6] = 0;
+            p[7] = 255;
+        }
+    }
+    uint64_t idx = 0;
+    for (int i = 0; i < 6; ++i) idx |= uint64_t(block[2 + i]) << (i * 8);
+    for (int t = 0; t < 16; ++t) out[t] = uint8_t(p[(idx >> (t * 3)) & 7]);
+}
+
+void decode_bc5(const uint8_t block[16], bool is_signed, uint8_t out[16][2]) {
+    uint8_t r[16], g[16];
+    decode_bc4(block, is_signed, r);
+    decode_bc4(block + 8, is_signed, g);
+    for (int t = 0; t < 16; ++t) {
+        out[t][0] = r[t];
+        out[t][1] = g[t];
+    }
+}
+
 }  // namespace bptc
