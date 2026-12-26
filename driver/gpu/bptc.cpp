@@ -203,31 +203,16 @@ void decode_bc6h(const uint8_t block[16], bool is_signed, uint16_t out[16][4]) {
 }
 
 void decode_bc4(const uint8_t block[8], bool is_signed, uint8_t out[16]) {
-    int p[8];
-    if (is_signed) {
-        int r0 = int8_t(block[0]), r1 = int8_t(block[1]);
-        if (r0 == -128) r0 = -127;
-        if (r1 == -128) r1 = -127;
-        p[0] = r0;
-        p[1] = r1;
-        if (r0 > r1) {
-            for (int i = 1; i <= 6; ++i) p[i + 1] = ((7 - i) * r0 + i * r1) / 7;
-        } else {
-            for (int i = 1; i <= 4; ++i) p[i + 1] = ((5 - i) * r0 + i * r1) / 5;
-            p[6] = -127;
-            p[7] = 127;
-        }
-    } else {
-        int r0 = block[0], r1 = block[1];
-        p[0] = r0;
-        p[1] = r1;
-        if (r0 > r1) {
-            for (int i = 1; i <= 6; ++i) p[i + 1] = ((7 - i) * r0 + i * r1) / 7;
-        } else {
-            for (int i = 1; i <= 4; ++i) p[i + 1] = ((5 - i) * r0 + i * r1) / 5;
-            p[6] = 0;
-            p[7] = 255;
-        }
+    auto endpoint = [is_signed](int x) {
+        if (!is_signed || x < 128) return x;
+        return x == 128 ? -127 : x - 256;
+    };
+    int a = endpoint(block[0]), b = endpoint(block[1]);
+    int p[8] = {a, b, 0, 0, 0, 0, is_signed ? -127 : 0, is_signed ? 127 : 255};
+    int n = a > b ? 7 : 5;
+    for (int i = 1; i < n; ++i) {
+        int v = (n - i) * a + i * b;
+        p[i + 1] = (v + (v < 0 ? -n / 2 : n / 2)) / n;
     }
     uint64_t idx = 0;
     for (int i = 0; i < 6; ++i) idx |= uint64_t(block[2 + i]) << (i * 8);

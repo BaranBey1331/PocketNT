@@ -223,8 +223,6 @@ void init_device() {
 
     g_caps.apply_format_globals();
     if (g_caps.d24_as_d32s8) log("[gpu] D24_UNORM_S8_UINT unavailable, using D32_SFLOAT_S8_UINT");
-    if (g_caps.decode_rgtc) log("[gpu] BC4/BC5 unavailable, decoding on CPU");
-    if (g_caps.decode_bptc) log("[gpu] BC6H/BC7 unavailable, decoding on CPU");
     for (u32 i = 1; i < 132; ++i) {
         Format x = format_of(i);
         u8 r = 0;
@@ -1947,6 +1945,12 @@ void run(const Command* c) {
         if (im->format.decode) {
             if (up) upload_decoded(k, *im), g_dirty = true;
             else log("[gpu] reading back format %u is not implemented", im->is.format);
+            break;
+        }
+        // A guest D24S8 word is not a float depth value. Until we can convert both
+        // aspects, keep this fallback limited to GPU-side attachment operations.
+        if (g_caps.d24_as_d32s8 && im->is.format >= 44 && im->is.format <= 47) {
+            log("[gpu] packed D24S8 transfers to or from a D32S8 image are not implemented");
             break;
         }
         auto r = region(k, *im);

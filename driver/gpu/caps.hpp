@@ -4,6 +4,7 @@
 #pragma once
 #include <vulkan/vulkan.h>
 
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <vector>
@@ -46,8 +47,7 @@ struct DeviceCaps {
 
     // Format fallbacks (applied to formats.hpp globals)
     bool d24_as_d32s8 = false;  // AMD/RDNA-based GPUs (e.g. Xclipse) omit D24_UNORM_S8_UINT
-    bool decode_rgtc = false;   // BC4 / BC5 decoded on CPU (stock Xclipse driver)
-    bool decode_bptc = false;   // BC6H / BC7 decoded on CPU (stock Xclipse, PowerVR)
+    std::array<bool, 8> decode_bc{};  // indexed by BC family, 4 through 7
     bool has_bc123 = false;     // native BC1 / BC2 / BC3 sampled support
 
     bool dma_buf = false;
@@ -61,6 +61,18 @@ struct DeviceCaps {
     static Vendor detect_vendor(u32 vendor_id, VkDriverId driver_id, const char* device_name);
 
     void query_formats(VkPhysicalDevice physical);
+
+    // Typeless resources and their views need the same Vulkan format class.
+    template<class Supported>
+    void query_bc(Supported supports) {
+        has_bc123 = supports(VK_FORMAT_BC1_RGBA_UNORM_BLOCK) && supports(VK_FORMAT_BC1_RGBA_SRGB_BLOCK) &&
+                    supports(VK_FORMAT_BC2_UNORM_BLOCK) && supports(VK_FORMAT_BC2_SRGB_BLOCK) &&
+                    supports(VK_FORMAT_BC3_UNORM_BLOCK) && supports(VK_FORMAT_BC3_SRGB_BLOCK);
+        decode_bc[4] = !supports(VK_FORMAT_BC4_UNORM_BLOCK) || !supports(VK_FORMAT_BC4_SNORM_BLOCK);
+        decode_bc[5] = !supports(VK_FORMAT_BC5_UNORM_BLOCK) || !supports(VK_FORMAT_BC5_SNORM_BLOCK);
+        decode_bc[6] = !supports(VK_FORMAT_BC6H_UFLOAT_BLOCK) || !supports(VK_FORMAT_BC6H_SFLOAT_BLOCK);
+        decode_bc[7] = !supports(VK_FORMAT_BC7_UNORM_BLOCK) || !supports(VK_FORMAT_BC7_SRGB_BLOCK);
+    }
     void apply_format_globals() const;
 
     static u32 find_memory(const VkPhysicalDeviceMemoryProperties& mem, u32 bits,
