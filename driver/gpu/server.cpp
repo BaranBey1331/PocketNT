@@ -8,6 +8,7 @@
 // `pntgpu --probe` only finds out whether the driver has what this takes, and draws a little to be sure. It prints
 // what it is, and in the end "ok" or "no" and the reason; a driver that crashes ends it before that.
 #include <linux/futex.h>
+#include <linux/memfd.h>
 #include <pthread.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
@@ -20,6 +21,8 @@
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <cmath>
+#include <csignal>
 #include <condition_variable>
 #include <cstdarg>
 #include <cstdio>
@@ -94,6 +97,7 @@ DeviceCaps g_caps;
 bool g_custom_border = false, g_stream_queries = false;
 VkPhysicalDeviceProperties g_props;
 PFN_vkGetMemoryFdKHR p_fd;
+PFN_vkGetMemoryHostPointerPropertiesEXT p_host;
 PFN_vkCmdBindTransformFeedbackBuffersEXT p_bind_xfb;
 PFN_vkCmdBeginTransformFeedbackEXT p_begin_xfb;
 PFN_vkCmdEndTransformFeedbackEXT p_end_xfb;
@@ -147,7 +151,14 @@ void init_device() {
         log("[gpu] no %s", name);
         return false;
     };
-    want("VK_KHR_external_memory_fd");
+    bool have_fd = want("VK_KHR_external_memory_fd");
+    if (have_fd) g_caps.dma_buf = want("VK_EXT_external_memory_dma_buf");
+    if (want("VK_EXT_external_memory_host")) {
+        VkPhysicalDeviceExternalMemoryHostPropertiesEXT host{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT};
+        VkPhysicalDeviceProperties2 props{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &host};
+        vkGetPhysicalDeviceProperties2(g_physical, &props);
+        g_caps.host_alignment = host.minImportedHostPointerAlignment;
+    }
     if (g_verbose) log("[gpu] %s, %u vertex bindings", g_props.deviceName, g_props.limits.maxVertexInputBindings);
     VkPhysicalDeviceVulkan13Features v13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
     VkPhysicalDeviceVulkan12Features v12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, &v13};
@@ -200,14 +211,15 @@ void init_device() {
     VK(vkCreateDevice(g_physical, &dc, nullptr, &g_dev));
     vkGetDeviceQueue(g_dev, 0, 0, &g_queue);
     auto proc = [&](auto& p, const char* name) { p = reinterpret_cast<std::remove_reference_t<decltype(p)>>(vkGetDeviceProcAddr(g_dev, name)); };
-    proc(p_fd, "vkGetMemoryFdKHR");
+    if (have_fd) proc(p_fd, "vkGetMemoryFdKHR");
     if (has_xfb && xfb.transformFeedback) {
         proc(p_bind_xfb, "vkCmdBindTransformFeedbackBuffersEXT");
         proc(p_begin_xfb, "vkCmdBeginTransformFeedbackEXT");
         proc(p_end_xfb, "vkCmdEndTransformFeedbackEXT");
         proc(p_draw_xfb, "vkCmdDrawIndirectByteCountEXT");
     }
-    if (!p_fd) die("no vkGetMemoryFdKHR");
+    if (g_caps.host_alignment) proc(p_host, "vkGetMemoryHostPointerPropertiesEXT");
+    if (!p_fd && !p_host) die("no Vulkan memory sharing");
 
     g_caps.apply_format_globals();
     if (g_caps.d24_as_d32s8) log("[gpu] D24_UNORM_S8_UINT unavailable, using D32_SFLOAT_S8_UINT");
@@ -249,65 +261,120 @@ std::mutex g_arena_mu;
 Arena g_arenas[1024];
 std::atomic<u32> g_arena_count{0};
 
-int make_arena(const ArenaRequest& q) {
-    constexpr auto kFd = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
+int share_arena(const ArenaRequest& q, VkExternalMemoryHandleTypeFlagBits handle) {
     Arena a{};
     a.size = q.size;
-    a.cached = q.kind == Readback;
-    VkBufferUsageFlags usage = 0x1FF;
-    if (p_begin_xfb) usage |= VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT | VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_COUNTER_BUFFER_BIT_EXT;
-    VkExternalMemoryBufferCreateInfo xb{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO, nullptr, kFd};
-    VkBufferCreateInfo bc{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, g_caps.external_buffer_fallback ? nullptr : &xb, 0, q.size, usage};
+    VkExternalMemoryBufferCreateInfo xb{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO, nullptr, handle};
+    VkBufferCreateInfo bc{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, &xb, 0, q.size, 0x1FF};
+    if (p_begin_xfb) bc.usage |= VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT | VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_COUNTER_BUFFER_BIT_EXT;
+    VkPhysicalDeviceExternalBufferInfo query{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_BUFFER_INFO, nullptr, 0, bc.usage, handle};
+    VkExternalBufferProperties props{VK_STRUCTURE_TYPE_EXTERNAL_BUFFER_PROPERTIES};
+    vkGetPhysicalDeviceExternalBufferProperties(g_physical, &query, &props);
+    auto features = props.externalMemoryProperties.externalMemoryFeatures;
+    bool importing = handle == VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
+    if (!(features & (importing ? VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT : VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT))) return -1;
     if (vkCreateBuffer(g_dev, &bc, nullptr, &a.buffer)) return -1;
-    VkMemoryRequirements r;
-    vkGetBufferMemoryRequirements(g_dev, a.buffer, &r);
-    u32 t = DeviceCaps::pick_arena_memory(g_memory, r.memoryTypeBits, a.cached);
-    if (t == ~0u && !g_caps.external_buffer_fallback) {
-        // Samsung Xclipse (SPAL driver) reports only non-host-visible DEVICE_LOCAL memory for buffers
-        // created with VkExternalMemoryBufferCreateInfo(OPAQUE_FD), while exporting host-visible memory
-        // bound to a regular buffer succeeds and maps coherently across processes. Remember this so
-        // later arenas skip the failing path.
-        vkDestroyBuffer(g_dev, a.buffer, nullptr);
-        bc.pNext = nullptr;
-        if (vkCreateBuffer(g_dev, &bc, nullptr, &a.buffer)) return -1;
-        vkGetBufferMemoryRequirements(g_dev, a.buffer, &r);
-        t = DeviceCaps::pick_arena_memory(g_memory, r.memoryTypeBits, a.cached);
-        if (t != ~0u) g_caps.external_buffer_fallback = true;
-        if (g_verbose && t != ~0u) log("[gpu] arena fallback: non-external buffer using memory type %u (bits %x)", t, r.memoryTypeBits);
-    }
-    if (t == ~0u) {
-        vkDestroyBuffer(g_dev, a.buffer, nullptr);
-        die("no memory to share");
-    }
-    // Exported memory is dedicated to its buffer so drivers requiring DEDICATED_ONLY (e.g. Adreno) accept it.
-    VkMemoryDedicatedAllocateInfo ded{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, nullptr, VK_NULL_HANDLE, a.buffer};
-    VkExportMemoryAllocateInfo xa{VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO, g_caps.dedicated_external_alloc ? &ded : nullptr, kFd};
-    if (g_memory.memoryTypes[t].propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) a.cached = false;
-    VkMemoryAllocateInfo ma{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &xa, r.size, t};
     int fd = -1;
-    if (vkAllocateMemory(g_dev, &ma, nullptr, &a.memory)) {
+    void* shared = MAP_FAILED;
+    u64 size = 0;
+    auto fail = [&]() {
+        if (fd >= 0) close(fd);
+        if (a.map && !importing) vkUnmapMemory(g_dev, a.memory);
         vkDestroyBuffer(g_dev, a.buffer, nullptr);
+        if (a.memory) vkFreeMemory(g_dev, a.memory, nullptr);
+        if (shared != MAP_FAILED) munmap(shared, size);
         return -1;
+    };
+    VkMemoryDedicatedRequirements req{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS};
+    VkMemoryRequirements2 mr{VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2, &req};
+    VkBufferMemoryRequirementsInfo2 bi{VK_STRUCTURE_TYPE_BUFFER_MEMORY_REQUIREMENTS_INFO_2, nullptr, a.buffer};
+    vkGetBufferMemoryRequirements2(g_dev, &bi, &mr);
+    auto r = mr.memoryRequirements;
+    VkExportMemoryAllocateInfo xa{VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO, nullptr, handle};
+    VkMemoryDedicatedAllocateInfo dedicated{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, nullptr, {}, a.buffer};
+    if (req.requiresDedicatedAllocation || (features & VK_EXTERNAL_MEMORY_FEATURE_DEDICATED_ONLY_BIT)) {
+        if (importing) return fail();  // Host pointer imports cannot name a dedicated buffer.
+        xa.pNext = &dedicated;
     }
-    VK(vkBindBufferMemory(g_dev, a.buffer, a.memory, 0));
-    VK(vkMapMemory(g_dev, a.memory, 0, VK_WHOLE_SIZE, 0, reinterpret_cast<void**>(&a.map)));
-    VkMemoryGetFdInfoKHR gi{VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR, nullptr, a.memory, kFd};
-    if (p_fd(g_dev, &gi, &fd)) {
-        vkFreeMemory(g_dev, a.memory, nullptr);
-        vkDestroyBuffer(g_dev, a.buffer, nullptr);
-        return -1;
+    VkImportMemoryHostPointerInfoEXT hi{VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT, nullptr, handle};
+    size = r.size;
+    if (importing) {
+        // Import a shared Linux allocation when driver-owned handles cannot be mapped by the guest.
+        if (size > INT64_MAX - (g_caps.host_alignment - 1)) return fail();
+        size = (size + g_caps.host_alignment - 1) & ~(g_caps.host_alignment - 1);
+        fd = int(syscall(SYS_memfd_create, "pntgpu-arena", MFD_CLOEXEC));
+        if (fd < 0 || ftruncate(fd, size)) return fail();
+        shared = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        if (shared == MAP_FAILED || uintptr_t(shared) % g_caps.host_alignment) return fail();
+        VkMemoryHostPointerPropertiesEXT hp{VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT};
+        if (p_host(g_dev, handle, shared, &hp)) return fail();
+        r.memoryTypeBits &= hp.memoryTypeBits;
+        hi.pHostPointer = shared;
     }
+    u32 t = DeviceCaps::pick_arena_memory(g_memory, r.memoryTypeBits, q.kind == Readback, importing);
+    if (t == ~0u) return fail();
+    a.cached = !(g_memory.memoryTypes[t].propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    VkMemoryAllocateInfo ma{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, importing ? static_cast<void*>(&hi) : &xa, size, t};
+    VkDeviceMemory memory{};
+    if (vkAllocateMemory(g_dev, &ma, nullptr, &memory)) return fail();
+    a.memory = memory;
+    if (vkBindBufferMemory(g_dev, a.buffer, a.memory, 0)) return fail();
+    if (importing) {
+        a.map = static_cast<u8*>(shared);  // kept alive with the arena until process exit
+    } else {
+        void* map;
+        if (vkMapMemory(g_dev, a.memory, 0, VK_WHOLE_SIZE, 0, &map)) return fail();
+        a.map = static_cast<u8*>(map);
+        VkMemoryGetFdInfoKHR gi{VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR, nullptr, a.memory, handle};
+        int exported;
+        if (p_fd(g_dev, &gi, &exported)) return fail();
+        fd = exported;
+        // Some opaque FDs map driver metadata at offset zero instead of the buffer.
+        void* test = mmap(nullptr, q.size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        if (test == MAP_FAILED) return fail();
+        auto* word = static_cast<volatile u32*>(map);
+        *word = 0x504e5441;
+        VkMappedMemoryRange range{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, nullptr, memory, 0, VK_WHOLE_SIZE};
+        bool matches = (!a.cached || !vkFlushMappedMemoryRanges(g_dev, 1, &range)) &&
+                       *static_cast<volatile u32*>(test) == 0x504e5441;
+        *word = 0;
+        if (a.cached && vkFlushMappedMemoryRanges(g_dev, 1, &range)) matches = false;
+        munmap(test, q.size);
+        if (!matches) return fail();
+    }
+    if (g_probe || g_verbose)
+        log("[gpu] %s arena via %s", q.kind == Readback ? "readback" : "upload",
+            importing ? "host import" : handle == VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT ? "DMA-BUF" : "opaque FD");
     std::lock_guard lk(g_arena_mu);
     u32 n = g_arena_count;
-    if (n >= std::size(g_arenas) - 1) {
-        close(fd);
-        vkFreeMemory(g_dev, a.memory, nullptr);
-        vkDestroyBuffer(g_dev, a.buffer, nullptr);
-        return -1;
-    }
+    if (n >= std::size(g_arenas) - 1) return fail();
     g_arenas[n + 1] = a;  // number 0 is none
     g_arena_count = n + 1;
     return fd;
+}
+
+int make_arena(const ArenaRequest& q) {
+    if (q.size < sizeof(u32) || (q.kind != Upload && q.kind != Readback)) return -1;
+    // The socket thread is the only caller during a session. Keep separate preferences since
+    // the cache requirements differ, and try all alternatives if the last working route fails.
+    static VkExternalMemoryHandleTypeFlagBits preferred[2]{};
+    auto& last = preferred[q.kind];
+    if (last) {
+        int fd = share_arena(q, last);
+        if (fd >= 0) return fd;
+    }
+    for (auto handle : {VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
+                        VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT}) {
+        if (handle == last) continue;
+        if (handle == VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT ? !p_host : !p_fd) continue;
+        if (handle == VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT && !g_caps.dma_buf) continue;
+        int fd = share_arena(q, handle);
+        if (fd >= 0) {
+            last = handle;
+            return fd;
+        }
+    }
+    return -1;
 }
 
 // The kernel's requests, on a thread of their own: whoever asks is about to write to that memory.
@@ -2177,6 +2244,9 @@ void run(const Command* c) {
     if (fd < 0) die("memory cannot be shared");
     void* shared = mmap(nullptr, kSide * kSide * 4, PROT_READ, MAP_SHARED, fd, 0);
     if (shared == MAP_FAILED) die("shared memory cannot be mapped", errno);
+    int upload = make_arena({Upload, 0, kSide * kSide * 4});
+    if (upload < 0) die("upload memory cannot be shared");
+    close(upload);
 
     VkImageCreateInfo ic{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ic.imageType = VK_IMAGE_TYPE_2D;

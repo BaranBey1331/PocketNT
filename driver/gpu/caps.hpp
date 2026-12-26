@@ -50,12 +50,8 @@ struct DeviceCaps {
     bool decode_bptc = false;   // BC6H / BC7 decoded on CPU (stock Xclipse, PowerVR)
     bool has_bc123 = false;     // native BC1 / BC2 / BC3 sampled support
 
-    // Memory export quirks
-    // Learned lazily on first arena: Samsung Xclipse SPAL reports only non-host-visible DEVICE_LOCAL
-    // memory for buffers created with VkExternalMemoryBufferCreateInfo(OPAQUE_FD).
-    bool external_buffer_fallback = false;
-    // Chain VkMemoryDedicatedAllocateInfo for exported arenas (required by Adreno, valid on Xclipse).
-    bool dedicated_external_alloc = true;
+    bool dma_buf = false;
+    VkDeviceSize host_alignment = 0;  // zero when host import is unavailable
 
     // Limits
     u32 max_samples = 0;
@@ -69,7 +65,7 @@ struct DeviceCaps {
 
     static u32 find_memory(const VkPhysicalDeviceMemoryProperties& mem, u32 bits,
                            VkMemoryPropertyFlags want, VkMemoryPropertyFlags avoid = 0);
-    static u32 pick_arena_memory(const VkPhysicalDeviceMemoryProperties& mem, u32 bits, bool want_cached);
+    static u32 pick_arena_memory(const VkPhysicalDeviceMemoryProperties& mem, u32 bits, bool readback, bool host_import);
 
     void print_probe(FILE* out) const;
     void log_summary(const VkPhysicalDeviceMemoryProperties& mem, void (*log_fn)(const char*, ...)) const;

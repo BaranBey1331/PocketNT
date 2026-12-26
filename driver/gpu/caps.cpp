@@ -75,24 +75,25 @@ void DeviceCaps::apply_format_globals() const {
 
 u32 DeviceCaps::find_memory(const VkPhysicalDeviceMemoryProperties& mem, u32 bits,
                             VkMemoryPropertyFlags want, VkMemoryPropertyFlags avoid) {
-    // Pass 1 avoids protected / lazy / caller-avoided memory; pass 2 relaxes that filter.
+    // Only relax preferences on the second pass. Protected and lazy types stay excluded.
     for (int pass = 0; pass < 2; ++pass)
         for (u32 i = 0; i < mem.memoryTypeCount; ++i) {
             auto f = mem.memoryTypes[i].propertyFlags;
-            if ((bits >> i & 1) && (f & want) == want &&
-                (pass || !(f & (avoid | VK_MEMORY_PROPERTY_PROTECTED_BIT | VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT))))
-                return i;
+            if (f & (VK_MEMORY_PROPERTY_PROTECTED_BIT | VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT)) continue;
+            if ((bits >> i & 1) && (f & want) == want && (pass || !(f & avoid))) return i;
         }
     return ~0u;
 }
 
-u32 DeviceCaps::pick_arena_memory(const VkPhysicalDeviceMemoryProperties& mem, u32 bits, bool want_cached) {
-    u32 t = ~0u;
-    if (want_cached) t = find_memory(mem, bits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
-    if (t == ~0u) t = find_memory(mem, bits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
-    if (t == ~0u) t = find_memory(mem, bits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    if (t == ~0u) t = find_memory(mem, bits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
-    return t;
+u32 DeviceCaps::pick_arena_memory(const VkPhysicalDeviceMemoryProperties& mem, u32 bits, bool readback, bool host_import) {
+    // Only exported readback arenas have a Vulkan mapping for explicit cache maintenance.
+    VkMemoryPropertyFlags need = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
+    if (host_import || !readback) need |= VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    if (readback) {
+        u32 t = find_memory(mem, bits, need | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+        if (t != ~0u) return t;
+    }
+    return find_memory(mem, bits, need | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
 }
 
 void DeviceCaps::print_probe(FILE* out) const {
