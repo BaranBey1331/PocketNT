@@ -20,6 +20,15 @@ struct Format {
     uint8_t decode = 0;                    // 4, 5, 6 and 7: BC4, BC5, BC6H and BC7, unpacked on their way
 };
 
+inline uint32_t decode_texel_bytes(uint8_t decode) {
+    switch (decode) {
+    case 4: return 1;  // BC4 -> R8
+    case 5: return 2;  // BC5 -> R8G8
+    case 7: return 4;  // BC7 -> RGBA8
+    default: return 8; // BC6H -> RGBA16F
+    }
+}
+
 inline Format format_of(uint32_t dxgi) {
 #define F(id, name, bytes, type, ...) case id: return {VK_FORMAT_##name, VK_FORMAT_UNDEFINED, bytes, type, ##__VA_ARGS__};
 #define D(id, name, deep, bytes, type, view) case id: return {VK_FORMAT_##name, VK_FORMAT_##deep, bytes, type, 1, view};
