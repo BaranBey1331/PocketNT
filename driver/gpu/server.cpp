@@ -580,7 +580,15 @@ struct Finished {  // a query whose results are due with a submission
     Place to;
     Slots slots;
 };
+struct UploadBuffer {
+    VkBuffer buffer{};
+    VkDeviceMemory memory{};
+    u8* map{};
+    u64 used{};
+};
+
 struct Submission {
+    UploadBuffer uploads;
     VkCommandPool pool = {};
     VkCommandBuffer cmd = {};
     VkFence fence = {};
@@ -663,6 +671,7 @@ void start_submission() {
     } else {
         for (auto& t : s->trash) t();
         s->trash.clear();
+        s->uploads.used = 0;  // the previous fence has signaled
         s->queries.clear();
         s->read_at.clear();
         s->read_size.clear();
@@ -1581,8 +1590,8 @@ VkBufferImageCopy region(const TransferCmd& c, const Image& im) {
     return r;
 }
 
-// Memory of our own for texels on their way to an image. Lives until the submission is done.
-std::pair<VkBuffer, void*> scratch(u64 size) {
+// Small decoded mip levels share one coherent mapping per in-flight submission.
+UploadBuffer make_upload_buffer(u64 size) {
     VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, nullptr, 0, size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT};
     VkBuffer b;
     VkDeviceMemory m;
@@ -1594,45 +1603,71 @@ std::pair<VkBuffer, void*> scratch(u64 size) {
     VK(vkAllocateMemory(g_dev, &ma, nullptr, &m));
     VK(vkBindBufferMemory(g_dev, b, m, 0));
     VK(vkMapMemory(g_dev, m, 0, VK_WHOLE_SIZE, 0, &p));
-    later([b, m] {
-        vkDestroyBuffer(g_dev, b, nullptr);
-        vkFreeMemory(g_dev, m, nullptr);
+    return {b, m, static_cast<u8*>(p), 0};
+}
+
+struct UploadSlice {
+    VkBuffer buffer;
+    u8* data;
+    u64 offset;
+};
+
+UploadSlice scratch(u64 size) {
+    constexpr u64 capacity = 512 * 1024;
+    auto& pool = g_now->uploads;
+    // All supported texel sizes divide 16. Never wrap until the submission has retired.
+    u64 offset = (pool.used + 15) & ~u64(15);
+    if (size <= capacity - offset) {
+        if (!pool.buffer) pool = make_upload_buffer(capacity);
+        pool.used = offset + size;
+        return {pool.buffer, pool.map + offset, offset};
+    }
+    auto temp = make_upload_buffer(size);
+    later([temp] {
+        vkUnmapMemory(g_dev, temp.memory);
+        vkDestroyBuffer(g_dev, temp.buffer, nullptr);
+        vkFreeMemory(g_dev, temp.memory, nullptr);
     });
-    return {b, p};
+    return {temp.buffer, temp.map, 0};
 }
 
 void upload_decoded(const TransferCmd& k, const Image& im) {
-    u32 texel = decode_texel_bytes(im.format.decode);
-    u32 block_bytes = im.format.bytes;  // 8 for BC4, 16 for BC5/BC6H/BC7
+    const u32 bc = im.format.decode;
+    const u32 texel = decode_texel_bytes(bc);
     u32 bw = (k.w + 3) / 4, bh = (k.h + 3) / 4, row = bw * 4 * texel;
-    auto [buffer, p] = scratch(u64(row) * bh * 4 * k.d);
-    auto* to = static_cast<u8*>(p);
-    std::vector<u8> line(k.row_pitch);
+    auto [buffer, to, offset] = scratch(u64(row) * bh * 4 * k.d);
+    // Copy write-combined guest memory once per row before decoding scattered bits.
+    static thread_local std::vector<u8> line;
+    line.resize(bw * im.format.bytes);
     for (u32 z = 0; z < k.d; ++z)
         for (u32 y = 0; y < bh; ++y) {
             memcpy(line.data(), g_arenas[k.at.arena].map + k.at.offset + u64(z) * k.slice_pitch + u64(y) * k.row_pitch, line.size());
             for (u32 x = 0; x < bw; ++x) {
-                const u8* src = &line[x * block_bytes];
-                if (im.format.decode == 4) {
-                    u8 r[16];
-                    bptc::decode_bc4(src, im.is.format == 81, r);
-                    for (u32 i = 0; i < 4; ++i) memcpy(to + (u64(z) * bh * 4 + y * 4 + i) * row + x * 4, r + i * 4, 4);
-                } else if (im.format.decode == 5) {
-                    u8 rg[16][2];
-                    bptc::decode_bc5(src, im.is.format == 84, rg);
-                    for (u32 i = 0; i < 4; ++i) memcpy(to + (u64(z) * bh * 4 + y * 4 + i) * row + x * 8, rg[i * 4], 8);
-                } else if (im.format.decode == 7) {
-                    u8 a[16][4];
-                    bptc::decode_bc7(src, a);
-                    for (u32 i = 0; i < 4; ++i) memcpy(to + (u64(z) * bh * 4 + y * 4 + i) * row + x * 16, a[i * 4], 16);
+                u8 a[16][4];
+                u16 h[16][4];
+                u8 r[16], rg[16][2];
+                auto* block = &line[x * im.format.bytes];
+                const void* decoded;
+                if (bc == 4) {
+                    bptc::decode_bc4(block, im.is.format == 81, r);
+                    decoded = r;
+                } else if (bc == 5) {
+                    bptc::decode_bc5(block, im.is.format == 84, rg);
+                    decoded = rg;
+                } else if (bc == 7) {
+                    bptc::decode_bc7(block, a);
+                    decoded = a;
                 } else {
-                    u16 h[16][4];
-                    bptc::decode_bc6h(src, im.is.format == 96, h);
-                    for (u32 i = 0; i < 4; ++i) memcpy(to + (u64(z) * bh * 4 + y * 4 + i) * row + x * 32, h[i * 4], 32);
+                    bptc::decode_bc6h(block, im.is.format == 96, h);
+                    decoded = h;
                 }
+                for (u32 i = 0; i < 4; ++i)
+                    memcpy(to + (u64(z) * bh * 4 + y * 4 + i) * row + x * 4 * texel,
+                           static_cast<const u8*>(decoded) + i * 4 * texel, 4 * texel);
             }
         }
     VkBufferImageCopy r{};
+    r.bufferOffset = offset;
     r.bufferRowLength = bw * 4;
     r.bufferImageHeight = bh * 4;
     r.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, k.mip, k.layer, 1};
@@ -2213,7 +2248,11 @@ void run(const Command* c) {
         if (head == tail) {
             // A little patience first: waking takes longer than most waits.
             for (int i = 0; i < 2000 && head == tail; ++i) {
+#if defined(__aarch64__)
                 asm volatile("yield");
+#else
+                std::this_thread::yield();
+#endif
                 head = __atomic_load_n(&g_header->head, __ATOMIC_ACQUIRE);
             }
             while (head == tail) {
