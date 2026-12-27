@@ -1,12 +1,9 @@
+# Matches PocketNT's single-trunk release flow: PRs merge into main for the next tag
+# (v0.2.0 -> v0.2.1 -> v0.2.2 -> v0.3.0), keeping one draft release updated from main.
 name-template: 'PocketNT v$RESOLVED_VERSION'
 tag-template: 'v$RESOLVED_VERSION'
 
 exclude-labels:
-  - '0.2.1'
-  - '0.2.2'
-  - '0.3'
-  - '0.3.0'
-  - 'games'
   - 'skip-changelog'
 
 categories:
@@ -18,9 +15,11 @@ categories:
     labels:
       - 'perf'
       - 'performance'
-  - title: 'Games'
+  - title: 'Games and emulators'
     labels:
       - 'games'
+      - 'gpu'
+      - 'vulkan'
   - title: 'Features'
     labels:
       - 'enhancement'
@@ -39,9 +38,13 @@ version-resolver:
   minor:
     labels:
       - 'minor'
+      - '0.3'
+      - '0.3.0'
   patch:
     labels:
       - 'patch'
+      - '0.2.1'
+      - '0.2.2'
   default: patch
 
 template: |
