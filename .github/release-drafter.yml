@@ -1,6 +1,14 @@
 name-template: 'PocketNT v$RESOLVED_VERSION'
 tag-template: 'v$RESOLVED_VERSION'
 
+exclude-labels:
+  - '0.2.1'
+  - '0.2.2'
+  - '0.3'
+  - '0.3.0'
+  - 'games'
+  - 'skip-changelog'
+
 categories:
   - title: 'Fixes'
     labels:

@@ -1,5 +1,5 @@
-# Keeps a draft GitHub Release and changelog updated as pull requests are merged into main.
-# Does not touch branches or publish releases automatically.
+# Keeps separate draft GitHub Releases updated by target version label (v0.2.1, v0.2.2, v0.3.0)
+# as PRs are merged into main. Does not create branches, cherry-pick, or publish automatically.
 name: Release Draft
 
 on:
@@ -17,7 +17,32 @@ jobs:
     if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-latest
     steps:
-      - uses: release-drafter/release-drafter@v6
+      - name: Update v0.2.1 draft
+        uses: release-drafter/release-drafter@v6
+        with:
+          config-name: release-drafter-v0.2.1.yml
+          tag: v0.2.1
+          name: PocketNT v0.2.1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Update v0.2.2 draft
+        uses: release-drafter/release-drafter@v6
+        with:
+          config-name: release-drafter-v0.2.2.yml
+          tag: v0.2.2
+          name: PocketNT v0.2.2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Update v0.3.0 draft
+        uses: release-drafter/release-drafter@v6
+        with:
+          config-name: release-drafter-v0.3.0.yml
+          tag: v0.3.0
+          name: PocketNT v0.3.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Update default unlabeled draft
+        uses: release-drafter/release-drafter@v6
         with:
           config-name: release-drafter.yml
         env:
