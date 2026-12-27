@@ -1,6 +1,6 @@
-# Matches PocketNT's single-trunk release flow: PRs merge into main for the next tag
-# (v0.2.0 -> v0.2.1 -> v0.2.2 -> v0.3.0), keeping one draft release updated from main.
-name-template: 'PocketNT v$RESOLVED_VERSION'
+# A draft scratchpad of PRs merged into main since the last tag, to review before writing the
+# plain-English release notes. Matches the existing release title format (no `v` prefix in the name).
+name-template: 'PocketNT $RESOLVED_VERSION'
 tag-template: 'v$RESOLVED_VERSION'
 
 exclude-labels:
@@ -29,7 +29,7 @@ categories:
       - 'docs'
       - 'documentation'
 
-change-template: '- $TITLE (#$NUMBER) @$AUTHOR'
+change-template: '- $TITLE (by @$AUTHOR)'
 
 version-resolver:
   major:
@@ -38,16 +38,14 @@ version-resolver:
   minor:
     labels:
       - 'minor'
-      - '0.3'
-      - '0.3.0'
   patch:
     labels:
       - 'patch'
-      - '0.2.1'
-      - '0.2.2'
   default: patch
 
 template: |
-  ## What's Changed
+  ## Changes since the last release
 
   $CHANGES
+
+  To update, install the APK over the version you have; Windows and your files stay.
