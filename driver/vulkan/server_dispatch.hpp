@@ -3,11 +3,20 @@
 #pragma once
 
 #include <cstdint>
+#include <cstring>
 
 #include "../common/vk_protocol.hpp"
 #include "ring.hpp"
 
 namespace pntvk {
+
+// Safely decodes a fixed-size wire command struct from a validated ring payload.
+template <typename T>
+inline bool decode_command(const Command& hdr, const u8* payload, u32 size, Op expected, T& out) {
+    if (!payload || hdr.op != expected || size < sizeof(T)) return false;
+    std::memcpy(&out, payload, sizeof(T));
+    return true;
+}
 
 enum class DispatchStatus : int {
     Ok = 0,
