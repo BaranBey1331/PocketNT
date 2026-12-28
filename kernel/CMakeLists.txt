@@ -47,8 +47,8 @@ if(ANDROID)
     -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -fno-rtti)
   target_link_options(pntvk PRIVATE --target=aarch64-linux-android33 -static-libstdc++)
   target_link_libraries(pntvk PRIVATE pntvk_bridge vulkan)
-  # The standalone OpenGL ES 3.x daemon (probe + triangle self-test) for future OpenGL 3+ support.
-  add_executable(pntgl ../driver/gl/main.cpp ../driver/gl/glsl_es.cpp)
+  # The standalone OpenGL ES 3.x daemon (probe + triangle + PTGL server) for OpenGL 3.2+ support.
+  add_executable(pntgl ../driver/gl/main.cpp ../driver/gl/glsl_es.cpp ../driver/gl/gl_dispatch.cpp)
   target_compile_options(pntgl PRIVATE --target=aarch64-linux-android29
     -Wall -Wextra -Wno-unused-parameter -fno-rtti)
   target_link_options(pntgl PRIVATE --target=aarch64-linux-android29 -static-libstdc++)
