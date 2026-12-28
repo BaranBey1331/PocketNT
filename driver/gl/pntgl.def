@@ -1,0 +1,10 @@
+LIBRARY pntgl.dll
+EXPORTS
+    pntglConnect
+    pntglDisconnect
+    pntglGetCaps
+    wglGetExtensionsStringARB
+    wglCreateContextAttribsARB
+    wglMakeCurrent
+    wglDeleteContext
+    wglGetProcAddress
