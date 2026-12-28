@@ -116,6 +116,26 @@ bool ensure_locked() {
 
 }  // namespace
 
+bool gl_is_pipe_name(const std::u16string& name) {
+    // Strip optional \Device\NamedPipe\ or \\.\pipe\ prefix if passed by caller.
+    std::u16string tail = name;
+    for (const char16_t* prefix : {u"\\Device\\NamedPipe\\", u"\\\\.\\pipe\\"}) {
+        const std::u16string p(prefix);
+        if (tail.size() >= p.size() && tail.compare(0, p.size(), p) == 0) {
+            tail.erase(0, p.size());
+            break;
+        }
+    }
+    const std::u16string target = u"pntgl";
+    if (tail.size() != target.size()) return false;
+    for (size_t i = 0; i < target.size(); ++i) {
+        char16_t c = tail[i];
+        if (c >= u'A' && c <= u'Z') c = static_cast<char16_t>(c + 32);
+        if (c != target[i]) return false;
+    }
+    return true;
+}
+
 bool gl_ensure_daemon() {
     std::lock_guard lk(g_gl_mu);
     return ensure_locked();

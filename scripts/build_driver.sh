@@ -35,7 +35,7 @@ echo "[driver] build/guest/pntsxs$to.dll"
 # pntgl.dll, the OpenGL 3.2+ / WGL client forwarding PTGL commands to Android's pntgl daemon.
 zig c++ -target $cpu-windows-gnu -std=c++20 -O2 -s -fno-exceptions -fno-rtti -shared \
     -Wall -Wno-unused-parameter -Wno-missing-field-initializers -Wno-cast-function-type \
-    -o build/guest/pntgl$to.dll driver/gl/pntgl_dll.cpp driver/gl/gl_client.cpp driver/gl/gl_dispatch.cpp driver/gl/pntgl.def -lgdi32 -lkernel32
+    -o build/guest/pntgl$to.dll driver/gl/pntgl_dll.cpp driver/gl/gl_client.cpp driver/gl/gl_dispatch.cpp driver/gl/gl_shm.cpp driver/gl/pntgl.def -lgdi32 -lkernel32
 rm -f build/guest/pntgl$to.lib build/guest/pntgl$to.pdb
 echo "[driver] build/guest/pntgl$to.dll"
 }

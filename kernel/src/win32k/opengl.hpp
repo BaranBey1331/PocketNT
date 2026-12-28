@@ -2,11 +2,15 @@
 #pragma once
 
 #include <cstddef>
+#include <string>
 #include <vector>
 
 #include "../nt.hpp"
 
 namespace pn::win32k {
+
+// Returns true if a Windows named pipe name refers to `\\.\pipe\pntgl` (case-insensitive).
+bool gl_is_pipe_name(const std::u16string& name);
 
 // Spawns `pntgl --serve` lazily if not running and returns true when the daemon pipe is healthy.
 bool gl_ensure_daemon();
