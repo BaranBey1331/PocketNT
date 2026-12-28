@@ -266,4 +266,205 @@ bool GlClient::read_pixels(int32_t x, int32_t y, int32_t w, int32_t h, uint32_t 
     return true;
 }
 
+bool GlClient::get_string(uint32_t name, std::string& out) {
+    out.clear();
+    proto::HandleRequest req{
+        {proto::kMagic, proto::kVersion, proto::Op::GetString, sizeof(req), current_ctx_, 0}, 0, name};
+    std::vector<uint8_t> resp;
+    if (send(&req, sizeof(req), resp) != proto::Status::Ok) return false;
+    proto::ResponseHeader hdr{};
+    std::memcpy(&hdr, resp.data(), sizeof(hdr));
+    const size_t len = hdr.size - sizeof(hdr);
+    if (len) out.assign(reinterpret_cast<const char*>(resp.data() + sizeof(hdr)), len);
+    return true;
+}
+
+bool GlClient::get_integerv(uint32_t pname, int32_t& out) {
+    uint32_t raw = 0;
+    if (!send_handle(proto::Op::GetIntegerv, 0, pname, &raw)) return false;
+    out = static_cast<int32_t>(raw);
+    return true;
+}
+
+bool GlClient::enable(uint32_t cap) { return send_handle(proto::Op::Enable, 0, cap, nullptr); }
+bool GlClient::disable(uint32_t cap) { return send_handle(proto::Op::Disable, 0, cap, nullptr); }
+bool GlClient::depth_func(uint32_t func) { return send_handle(proto::Op::DepthFunc, 0, func, nullptr); }
+
+bool GlClient::blend_func(uint32_t sfactor, uint32_t dfactor) {
+    proto::BlendFuncRequest req{
+        {proto::kMagic, proto::kVersion, proto::Op::BlendFunc, sizeof(req), current_ctx_, 0}, sfactor, dfactor};
+    std::vector<uint8_t> resp;
+    return send(&req, sizeof(req), resp) == proto::Status::Ok;
+}
+
+uint32_t GlClient::gen_texture() {
+    proto::CommandHeader req{proto::kMagic, proto::kVersion, proto::Op::GenTextures, sizeof(req), current_ctx_, 0};
+    std::vector<uint8_t> resp;
+    if (send(&req, sizeof(req), resp) != proto::Status::Ok || resp.size() < sizeof(proto::HandleResponse)) return 0;
+    proto::HandleResponse hr{};
+    std::memcpy(&hr, resp.data(), sizeof(hr));
+    return hr.handle;
+}
+
+bool GlClient::delete_texture(uint32_t tex) { return send_handle(proto::Op::DeleteTextures, tex, 0, nullptr); }
+bool GlClient::bind_texture(uint32_t target, uint32_t tex) {
+    return send_handle(proto::Op::BindTexture, tex, target, nullptr);
+}
+bool GlClient::active_texture(uint32_t unit) { return send_handle(proto::Op::ActiveTexture, 0, unit, nullptr); }
+
+bool GlClient::tex_parameteri(uint32_t target, uint32_t pname, int32_t param) {
+    proto::TexParameteriRequest req{
+        {proto::kMagic, proto::kVersion, proto::Op::TexParameteri, sizeof(req), current_ctx_, 0},
+        target, pname, param, 0};
+    std::vector<uint8_t> resp;
+    return send(&req, sizeof(req), resp) == proto::Status::Ok;
+}
+
+bool GlClient::tex_image_2d(uint32_t target, int32_t level, int32_t internal_format, int32_t width, int32_t height,
+                            uint32_t format, uint32_t type, const void* pixels, size_t len) {
+    if (width < 0 || height < 0 || len > proto::kMaxPayloadBytes - sizeof(proto::TexImage2DRequest)) return false;
+    std::vector<uint8_t> pkt(sizeof(proto::TexImage2DRequest) + len);
+    proto::TexImage2DRequest req{};
+    req.hdr = {proto::kMagic, proto::kVersion, proto::Op::TexImage2D, static_cast<uint32_t>(pkt.size()),
+               current_ctx_, 0};
+    req.target = target;
+    req.level = level;
+    req.internal_format = internal_format;
+    req.width = width;
+    req.height = height;
+    req.format = format;
+    req.type = type;
+    req.byte_length = static_cast<uint32_t>(len);
+    std::memcpy(pkt.data(), &req, sizeof(req));
+    if (len && pixels) std::memcpy(pkt.data() + sizeof(req), pixels, len);
+    std::vector<uint8_t> resp;
+    return send(pkt.data(), pkt.size(), resp) == proto::Status::Ok;
+}
+
+int32_t GlClient::get_uniform_location(uint32_t program, const char* name) {
+    if (!name) return -1;
+    const size_t nlen = std::strlen(name);
+    if (nlen == 0 || nlen > 256u) return -1;
+    std::vector<uint8_t> pkt(sizeof(proto::NameLookupRequest) + nlen);
+    proto::NameLookupRequest req{
+        {proto::kMagic, proto::kVersion, proto::Op::GetUniformLocation, static_cast<uint32_t>(pkt.size()),
+         current_ctx_, 0},
+        program, static_cast<uint32_t>(nlen)};
+    std::memcpy(pkt.data(), &req, sizeof(req));
+    std::memcpy(pkt.data() + sizeof(req), name, nlen);
+    std::vector<uint8_t> resp;
+    if (send(pkt.data(), pkt.size(), resp) != proto::Status::Ok || resp.size() < sizeof(proto::HandleResponse)) {
+        return -1;
+    }
+    proto::HandleResponse hr{};
+    std::memcpy(&hr, resp.data(), sizeof(hr));
+    return static_cast<int32_t>(hr.handle);
+}
+
+bool GlClient::uniform1i(int32_t loc, int32_t v0) {
+    proto::Uniform1iRequest req{
+        {proto::kMagic, proto::kVersion, proto::Op::Uniform1i, sizeof(req), current_ctx_, 0}, loc, v0};
+    std::vector<uint8_t> resp;
+    return send(&req, sizeof(req), resp) == proto::Status::Ok;
+}
+
+bool GlClient::uniform1f(int32_t loc, float v0) {
+    proto::Uniform1fRequest req{
+        {proto::kMagic, proto::kVersion, proto::Op::Uniform1f, sizeof(req), current_ctx_, 0}, loc, v0};
+    std::vector<uint8_t> resp;
+    return send(&req, sizeof(req), resp) == proto::Status::Ok;
+}
+
+bool GlClient::uniform4f(int32_t loc, float v0, float v1, float v2, float v3) {
+    proto::Uniform4fRequest req{
+        {proto::kMagic, proto::kVersion, proto::Op::Uniform4f, sizeof(req), current_ctx_, 0}, loc, v0, v1, v2, v3, 0};
+    std::vector<uint8_t> resp;
+    return send(&req, sizeof(req), resp) == proto::Status::Ok;
+}
+
+bool GlClient::uniform_matrix4fv(int32_t loc, bool transpose, const float m[16]) {
+    if (!m) return false;
+    proto::UniformMatrix4fvRequest req{};
+    req.hdr = {proto::kMagic, proto::kVersion, proto::Op::UniformMatrix4fv, sizeof(req), current_ctx_, 0};
+    req.location = loc;
+    req.transpose = transpose ? 1u : 0u;
+    std::memcpy(req.m, m, sizeof(req.m));
+    std::vector<uint8_t> resp;
+    return send(&req, sizeof(req), resp) == proto::Status::Ok;
+}
+
+uint32_t GlClient::get_uniform_block_index(uint32_t program, const char* name) {
+    if (!name) return 0xFFFFFFFFu;
+    const size_t nlen = std::strlen(name);
+    if (nlen == 0 || nlen > 256u) return 0xFFFFFFFFu;
+    std::vector<uint8_t> pkt(sizeof(proto::NameLookupRequest) + nlen);
+    proto::NameLookupRequest req{
+        {proto::kMagic, proto::kVersion, proto::Op::GetUniformBlockIndex, static_cast<uint32_t>(pkt.size()),
+         current_ctx_, 0},
+        program, static_cast<uint32_t>(nlen)};
+    std::memcpy(pkt.data(), &req, sizeof(req));
+    std::memcpy(pkt.data() + sizeof(req), name, nlen);
+    std::vector<uint8_t> resp;
+    if (send(pkt.data(), pkt.size(), resp) != proto::Status::Ok || resp.size() < sizeof(proto::HandleResponse)) {
+        return 0xFFFFFFFFu;
+    }
+    proto::HandleResponse hr{};
+    std::memcpy(&hr, resp.data(), sizeof(hr));
+    return hr.handle;
+}
+
+bool GlClient::uniform_block_binding(uint32_t program, uint32_t block_index, uint32_t binding) {
+    proto::UniformBlockBindingRequest req{
+        {proto::kMagic, proto::kVersion, proto::Op::UniformBlockBinding, sizeof(req), current_ctx_, 0},
+        program, block_index, binding, 0};
+    std::vector<uint8_t> resp;
+    return send(&req, sizeof(req), resp) == proto::Status::Ok;
+}
+
+bool GlClient::bind_buffer_base(uint32_t target, uint32_t index, uint32_t buffer) {
+    proto::BindBufferBaseRequest req{
+        {proto::kMagic, proto::kVersion, proto::Op::BindBufferBase, sizeof(req), current_ctx_, 0},
+        target, index, buffer, 0};
+    std::vector<uint8_t> resp;
+    return send(&req, sizeof(req), resp) == proto::Status::Ok;
+}
+
+uint32_t GlClient::gen_framebuffer() {
+    proto::CommandHeader req{proto::kMagic, proto::kVersion, proto::Op::GenFramebuffers, sizeof(req), current_ctx_, 0};
+    std::vector<uint8_t> resp;
+    if (send(&req, sizeof(req), resp) != proto::Status::Ok || resp.size() < sizeof(proto::HandleResponse)) return 0;
+    proto::HandleResponse hr{};
+    std::memcpy(&hr, resp.data(), sizeof(hr));
+    return hr.handle;
+}
+
+bool GlClient::delete_framebuffer(uint32_t fb) { return send_handle(proto::Op::DeleteFramebuffers, fb, 0, nullptr); }
+bool GlClient::bind_framebuffer(uint32_t target, uint32_t fb) {
+    return send_handle(proto::Op::BindFramebuffer, fb, target, nullptr);
+}
+
+bool GlClient::framebuffer_texture_2d(uint32_t target, uint32_t attachment, uint32_t textarget, uint32_t texture,
+                                      int32_t level) {
+    proto::FramebufferTexture2DRequest req{
+        {proto::kMagic, proto::kVersion, proto::Op::FramebufferTexture2D, sizeof(req), current_ctx_, 0},
+        target, attachment, textarget, texture, level, 0};
+    std::vector<uint8_t> resp;
+    return send(&req, sizeof(req), resp) == proto::Status::Ok;
+}
+
+bool GlClient::swap_buffers(int32_t width, int32_t height, std::vector<uint8_t>& out_rgba) {
+    out_rgba.clear();
+    if (width <= 0 || height <= 0) return false;
+    const uint64_t expected = static_cast<uint64_t>(width) * static_cast<uint64_t>(height) * 4u;
+    if (expected > proto::kMaxPayloadBytes) return false;
+    proto::SwapBuffersRequest req{
+        {proto::kMagic, proto::kVersion, proto::Op::SwapBuffers, sizeof(req), current_ctx_, 0}, width, height};
+    std::vector<uint8_t> resp;
+    if (send(&req, sizeof(req), resp) != proto::Status::Ok) return false;
+    if (resp.size() < sizeof(proto::ResponseHeader) + expected) return false;
+    out_rgba.assign(resp.begin() + static_cast<ptrdiff_t>(sizeof(proto::ResponseHeader)),
+                    resp.begin() + static_cast<ptrdiff_t>(sizeof(proto::ResponseHeader) + expected));
+    return true;
+}
+
 }  // namespace pntgl

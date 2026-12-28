@@ -273,6 +273,89 @@ public:
         return pntgl::proto::Status::Ok;
     }
 
+    pntgl::proto::Status get_string(uint32_t name, std::string& out) override {
+        if (name == GL_VERSION) {
+            pntgl::proto::CapsResponse caps{};
+            get_caps(caps);
+            out = pntgl::format_gl_version(caps);
+            return pntgl::proto::Status::Ok;
+        }
+        const GLubyte* s = glGetString(static_cast<GLenum>(name));
+        out = s ? reinterpret_cast<const char*>(s) : "";
+        return pntgl::proto::Status::Ok;
+    }
+    pntgl::proto::Status get_integerv(uint32_t pname, int32_t& out) override {
+        GLint v = 0;
+        glGetIntegerv(static_cast<GLenum>(pname), &v);
+        out = v;
+        return pntgl::proto::Status::Ok;
+    }
+    void enable(uint32_t cap) override { glEnable(static_cast<GLenum>(cap)); }
+    void disable(uint32_t cap) override { glDisable(static_cast<GLenum>(cap)); }
+    void depth_func(uint32_t func) override { glDepthFunc(static_cast<GLenum>(func)); }
+    void blend_func(uint32_t sfactor, uint32_t dfactor) override {
+        glBlendFunc(static_cast<GLenum>(sfactor), static_cast<GLenum>(dfactor));
+    }
+
+    uint32_t gen_texture() override {
+        GLuint id = 0;
+        glGenTextures(1, &id);
+        return id;
+    }
+    void delete_texture(uint32_t tex) override { glDeleteTextures(1, &tex); }
+    void bind_texture(uint32_t target, uint32_t tex) override { glBindTexture(static_cast<GLenum>(target), tex); }
+    void active_texture(uint32_t unit) override { glActiveTexture(static_cast<GLenum>(unit)); }
+    void tex_parameteri(uint32_t target, uint32_t pname, int32_t param) override {
+        glTexParameteri(static_cast<GLenum>(target), static_cast<GLenum>(pname), param);
+    }
+    pntgl::proto::Status tex_image_2d(const pntgl::proto::TexImage2DRequest& req, const void* pixels,
+                                      size_t len) override {
+        (void)len;
+        glTexImage2D(static_cast<GLenum>(req.target), req.level, req.internal_format, req.width, req.height, 0,
+                     static_cast<GLenum>(req.format), static_cast<GLenum>(req.type), pixels);
+        return pntgl::proto::Status::Ok;
+    }
+
+    int32_t get_uniform_location(uint32_t program, const char* name) override {
+        return glGetUniformLocation(program, name);
+    }
+    void uniform1i(int32_t loc, int32_t v0) override { glUniform1i(loc, v0); }
+    void uniform1f(int32_t loc, float v0) override { glUniform1f(loc, v0); }
+    void uniform4f(int32_t loc, float v0, float v1, float v2, float v3) override { glUniform4f(loc, v0, v1, v2, v3); }
+    void uniform_matrix4fv(int32_t loc, bool transpose, const float* value) override {
+        glUniformMatrix4fv(loc, 1, transpose ? GL_TRUE : GL_FALSE, value);
+    }
+    uint32_t get_uniform_block_index(uint32_t program, const char* name) override {
+        return glGetUniformBlockIndex(program, name);
+    }
+    void uniform_block_binding(uint32_t program, uint32_t block_index, uint32_t binding) override {
+        glUniformBlockBinding(program, block_index, binding);
+    }
+    void bind_buffer_base(uint32_t target, uint32_t index, uint32_t buffer) override {
+        glBindBufferBase(static_cast<GLenum>(target), index, buffer);
+    }
+
+    uint32_t gen_framebuffer() override {
+        GLuint id = 0;
+        glGenFramebuffers(1, &id);
+        return id;
+    }
+    void delete_framebuffer(uint32_t fb) override { glDeleteFramebuffers(1, &fb); }
+    void bind_framebuffer(uint32_t target, uint32_t fb) override {
+        glBindFramebuffer(static_cast<GLenum>(target), fb);
+    }
+    void framebuffer_texture_2d(const pntgl::proto::FramebufferTexture2DRequest& req) override {
+        glFramebufferTexture2D(static_cast<GLenum>(req.target), static_cast<GLenum>(req.attachment),
+                               static_cast<GLenum>(req.textarget), req.texture, req.level);
+    }
+    pntgl::proto::Status swap_buffers(int32_t width, int32_t height, std::vector<uint8_t>& out_rgba) override {
+        glFinish();
+        const size_t bytes = static_cast<size_t>(width) * static_cast<size_t>(height) * 4u;
+        out_rgba.assign(bytes, 0);
+        glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, out_rgba.data());
+        return pntgl::proto::Status::Ok;
+    }
+
 private:
     EglContext& egl_;
     std::unordered_map<uint32_t, uint32_t> shader_types_;

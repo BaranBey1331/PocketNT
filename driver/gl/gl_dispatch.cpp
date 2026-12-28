@@ -338,10 +338,237 @@ proto::Status dispatch_command(const void* req, size_t req_size, GlBackend& back
             return proto::Status::Ok;
         }
 
-        case proto::Op::GetString:
-        case proto::Op::GetIntegerv:
-            write_status_resp(proto::Status::Unsupported, out_resp);
-            return proto::Status::Unsupported;
+        case proto::Op::GetString: {
+            const auto r = read_struct<proto::HandleRequest>(bytes);
+            std::string text;
+            st = backend.get_string(r.arg0, text);
+            if (st != proto::Status::Ok) {
+                write_status_resp(st, out_resp);
+                return st;
+            }
+            if (text.size() > proto::kMaxPayloadBytes) {
+                write_status_resp(proto::Status::OutOfMemory, out_resp);
+                return proto::Status::OutOfMemory;
+            }
+            proto::ResponseHeader resp{};
+            resp.magic = proto::kMagic;
+            resp.version = proto::kVersion;
+            resp.status = proto::Status::Ok;
+            resp.size = static_cast<uint32_t>(sizeof(resp) + text.size());
+            out_resp.resize(resp.size);
+            std::memcpy(out_resp.data(), &resp, sizeof(resp));
+            if (!text.empty()) std::memcpy(out_resp.data() + sizeof(resp), text.data(), text.size());
+            return proto::Status::Ok;
+        }
+
+        case proto::Op::GetIntegerv: {
+            const auto r = read_struct<proto::HandleRequest>(bytes);
+            int32_t value = 0;
+            st = backend.get_integerv(r.arg0, value);
+            write_handle_resp(st, static_cast<uint32_t>(value), out_resp);
+            return st;
+        }
+
+        case proto::Op::Enable: {
+            const auto r = read_struct<proto::HandleRequest>(bytes);
+            backend.enable(r.arg0);
+            write_status_resp(proto::Status::Ok, out_resp);
+            return proto::Status::Ok;
+        }
+
+        case proto::Op::Disable: {
+            const auto r = read_struct<proto::HandleRequest>(bytes);
+            backend.disable(r.arg0);
+            write_status_resp(proto::Status::Ok, out_resp);
+            return proto::Status::Ok;
+        }
+
+        case proto::Op::DepthFunc: {
+            const auto r = read_struct<proto::HandleRequest>(bytes);
+            backend.depth_func(r.arg0);
+            write_status_resp(proto::Status::Ok, out_resp);
+            return proto::Status::Ok;
+        }
+
+        case proto::Op::BlendFunc: {
+            const auto r = read_struct<proto::BlendFuncRequest>(bytes);
+            backend.blend_func(r.sfactor, r.dfactor);
+            write_status_resp(proto::Status::Ok, out_resp);
+            return proto::Status::Ok;
+        }
+
+        case proto::Op::GenTextures: {
+            const uint32_t tex = backend.gen_texture();
+            st = tex ? proto::Status::Ok : proto::Status::OutOfMemory;
+            write_handle_resp(st, tex, out_resp);
+            return st;
+        }
+
+        case proto::Op::DeleteTextures: {
+            const auto r = read_struct<proto::HandleRequest>(bytes);
+            backend.delete_texture(r.handle);
+            write_status_resp(proto::Status::Ok, out_resp);
+            return proto::Status::Ok;
+        }
+
+        case proto::Op::BindTexture: {
+            const auto r = read_struct<proto::HandleRequest>(bytes);
+            backend.bind_texture(r.arg0, r.handle);
+            write_status_resp(proto::Status::Ok, out_resp);
+            return proto::Status::Ok;
+        }
+
+        case proto::Op::ActiveTexture: {
+            const auto r = read_struct<proto::HandleRequest>(bytes);
+            backend.active_texture(r.arg0);
+            write_status_resp(proto::Status::Ok, out_resp);
+            return proto::Status::Ok;
+        }
+
+        case proto::Op::TexParameteri: {
+            const auto r = read_struct<proto::TexParameteriRequest>(bytes);
+            backend.tex_parameteri(r.target, r.pname, r.param);
+            write_status_resp(proto::Status::Ok, out_resp);
+            return proto::Status::Ok;
+        }
+
+        case proto::Op::TexImage2D: {
+            const auto r = read_struct<proto::TexImage2DRequest>(bytes);
+            const size_t avail = hdr.size - sizeof(r);
+            if (r.width < 0 || r.height < 0 || r.byte_length != avail) {
+                write_status_resp(proto::Status::InvalidArg, out_resp);
+                return proto::Status::InvalidArg;
+            }
+            const void* pixels = r.byte_length ? (bytes + sizeof(r)) : nullptr;
+            st = backend.tex_image_2d(r, pixels, r.byte_length);
+            write_status_resp(st, out_resp);
+            return st;
+        }
+
+        case proto::Op::GetUniformLocation: {
+            const auto r = read_struct<proto::NameLookupRequest>(bytes);
+            const size_t avail = hdr.size - sizeof(r);
+            if (r.name_length == 0 || r.name_length != avail || r.name_length > 256u) {
+                write_status_resp(proto::Status::InvalidArg, out_resp);
+                return proto::Status::InvalidArg;
+            }
+            const std::string name(reinterpret_cast<const char*>(bytes + sizeof(r)), r.name_length);
+            const int32_t loc = backend.get_uniform_location(r.program, name.c_str());
+            write_handle_resp(proto::Status::Ok, static_cast<uint32_t>(loc), out_resp);
+            return proto::Status::Ok;
+        }
+
+        case proto::Op::Uniform1i: {
+            const auto r = read_struct<proto::Uniform1iRequest>(bytes);
+            backend.uniform1i(r.location, r.v0);
+            write_status_resp(proto::Status::Ok, out_resp);
+            return proto::Status::Ok;
+        }
+
+        case proto::Op::Uniform1f: {
+            const auto r = read_struct<proto::Uniform1fRequest>(bytes);
+            backend.uniform1f(r.location, r.v0);
+            write_status_resp(proto::Status::Ok, out_resp);
+            return proto::Status::Ok;
+        }
+
+        case proto::Op::Uniform4f: {
+            const auto r = read_struct<proto::Uniform4fRequest>(bytes);
+            backend.uniform4f(r.location, r.v0, r.v1, r.v2, r.v3);
+            write_status_resp(proto::Status::Ok, out_resp);
+            return proto::Status::Ok;
+        }
+
+        case proto::Op::UniformMatrix4fv: {
+            const auto r = read_struct<proto::UniformMatrix4fvRequest>(bytes);
+            backend.uniform_matrix4fv(r.location, r.transpose != 0, r.m);
+            write_status_resp(proto::Status::Ok, out_resp);
+            return proto::Status::Ok;
+        }
+
+        case proto::Op::GetUniformBlockIndex: {
+            const auto r = read_struct<proto::NameLookupRequest>(bytes);
+            const size_t avail = hdr.size - sizeof(r);
+            if (r.name_length == 0 || r.name_length != avail || r.name_length > 256u) {
+                write_status_resp(proto::Status::InvalidArg, out_resp);
+                return proto::Status::InvalidArg;
+            }
+            const std::string name(reinterpret_cast<const char*>(bytes + sizeof(r)), r.name_length);
+            const uint32_t idx = backend.get_uniform_block_index(r.program, name.c_str());
+            write_handle_resp(proto::Status::Ok, idx, out_resp);
+            return proto::Status::Ok;
+        }
+
+        case proto::Op::UniformBlockBinding: {
+            const auto r = read_struct<proto::UniformBlockBindingRequest>(bytes);
+            backend.uniform_block_binding(r.program, r.block_index, r.binding);
+            write_status_resp(proto::Status::Ok, out_resp);
+            return proto::Status::Ok;
+        }
+
+        case proto::Op::BindBufferBase: {
+            const auto r = read_struct<proto::BindBufferBaseRequest>(bytes);
+            backend.bind_buffer_base(r.target, r.index, r.buffer);
+            write_status_resp(proto::Status::Ok, out_resp);
+            return proto::Status::Ok;
+        }
+
+        case proto::Op::GenFramebuffers: {
+            const uint32_t fb = backend.gen_framebuffer();
+            st = fb ? proto::Status::Ok : proto::Status::OutOfMemory;
+            write_handle_resp(st, fb, out_resp);
+            return st;
+        }
+
+        case proto::Op::DeleteFramebuffers: {
+            const auto r = read_struct<proto::HandleRequest>(bytes);
+            backend.delete_framebuffer(r.handle);
+            write_status_resp(proto::Status::Ok, out_resp);
+            return proto::Status::Ok;
+        }
+
+        case proto::Op::BindFramebuffer: {
+            const auto r = read_struct<proto::HandleRequest>(bytes);
+            backend.bind_framebuffer(r.arg0, r.handle);
+            write_status_resp(proto::Status::Ok, out_resp);
+            return proto::Status::Ok;
+        }
+
+        case proto::Op::FramebufferTexture2D: {
+            const auto r = read_struct<proto::FramebufferTexture2DRequest>(bytes);
+            backend.framebuffer_texture_2d(r);
+            write_status_resp(proto::Status::Ok, out_resp);
+            return proto::Status::Ok;
+        }
+
+        case proto::Op::SwapBuffers: {
+            const auto r = read_struct<proto::SwapBuffersRequest>(bytes);
+            if (r.width <= 0 || r.height <= 0) {
+                write_status_resp(proto::Status::InvalidArg, out_resp);
+                return proto::Status::InvalidArg;
+            }
+            const uint64_t expected = static_cast<uint64_t>(r.width) * static_cast<uint64_t>(r.height) * 4u;
+            if (expected > proto::kMaxPayloadBytes) {
+                write_status_resp(proto::Status::InvalidArg, out_resp);
+                return proto::Status::InvalidArg;
+            }
+            std::vector<uint8_t> rgba;
+            st = backend.swap_buffers(r.width, r.height, rgba);
+            if (st != proto::Status::Ok || rgba.size() != expected) {
+                const auto err = (st == proto::Status::Ok) ? proto::Status::InvalidArg : st;
+                write_status_resp(err, out_resp);
+                return err;
+            }
+            proto::ResponseHeader resp{};
+            resp.magic = proto::kMagic;
+            resp.version = proto::kVersion;
+            resp.status = proto::Status::Ok;
+            resp.size = static_cast<uint32_t>(sizeof(resp) + rgba.size());
+            out_resp.resize(resp.size);
+            std::memcpy(out_resp.data(), &resp, sizeof(resp));
+            std::memcpy(out_resp.data() + sizeof(resp), rgba.data(), rgba.size());
+            return proto::Status::Ok;
+        }
     }
 
     write_status_resp(proto::Status::InvalidOp, out_resp);

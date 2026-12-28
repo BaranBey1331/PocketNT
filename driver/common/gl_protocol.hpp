@@ -48,6 +48,29 @@ enum class Op : uint32_t {
     DrawArrays = 32,
     DrawElements = 33,
     ReadPixels = 34,
+    Enable = 35,
+    Disable = 36,
+    DepthFunc = 37,
+    BlendFunc = 38,
+    GenTextures = 39,
+    DeleteTextures = 40,
+    BindTexture = 41,
+    ActiveTexture = 42,
+    TexParameteri = 43,
+    TexImage2D = 44,
+    GetUniformLocation = 45,
+    Uniform1i = 46,
+    Uniform1f = 47,
+    Uniform4f = 48,
+    UniformMatrix4fv = 49,
+    GetUniformBlockIndex = 50,
+    UniformBlockBinding = 51,
+    BindBufferBase = 52,
+    GenFramebuffers = 53,
+    DeleteFramebuffers = 54,
+    BindFramebuffer = 55,
+    FramebufferTexture2D = 56,
+    SwapBuffers = 57,
 };
 
 enum class Status : int32_t {
@@ -219,6 +242,111 @@ struct ReadPixelsRequest {
 };
 static_assert(sizeof(ReadPixelsRequest) == 48);
 
+struct BlendFuncRequest {
+    CommandHeader hdr;
+    uint32_t sfactor;
+    uint32_t dfactor;
+};
+static_assert(sizeof(BlendFuncRequest) == 32);
+
+struct TexParameteriRequest {
+    CommandHeader hdr;
+    uint32_t target;
+    uint32_t pname;
+    int32_t param;
+    uint32_t reserved;
+};
+static_assert(sizeof(TexParameteriRequest) == 40);
+
+struct TexImage2DRequest {
+    CommandHeader hdr;
+    uint32_t target;
+    int32_t level;
+    int32_t internal_format;
+    int32_t width;
+    int32_t height;
+    uint32_t format;
+    uint32_t type;
+    uint32_t byte_length;  // Optional pixel payload follows immediately
+};
+static_assert(sizeof(TexImage2DRequest) == 56);
+
+struct NameLookupRequest {
+    CommandHeader hdr;
+    uint32_t program;
+    uint32_t name_length;  // UTF-8/ASCII identifier follows immediately
+};
+static_assert(sizeof(NameLookupRequest) == 32);
+
+struct Uniform1iRequest {
+    CommandHeader hdr;
+    int32_t location;
+    int32_t v0;
+};
+static_assert(sizeof(Uniform1iRequest) == 32);
+
+struct Uniform1fRequest {
+    CommandHeader hdr;
+    int32_t location;
+    float v0;
+};
+static_assert(sizeof(Uniform1fRequest) == 32);
+
+struct Uniform4fRequest {
+    CommandHeader hdr;
+    int32_t location;
+    float v0;
+    float v1;
+    float v2;
+    float v3;
+    uint32_t reserved;
+};
+static_assert(sizeof(Uniform4fRequest) == 48);
+
+struct UniformMatrix4fvRequest {
+    CommandHeader hdr;
+    int32_t location;
+    uint32_t transpose;
+    float m[16];
+};
+static_assert(sizeof(UniformMatrix4fvRequest) == 96);
+
+struct UniformBlockBindingRequest {
+    CommandHeader hdr;
+    uint32_t program;
+    uint32_t block_index;
+    uint32_t binding;
+    uint32_t reserved;
+};
+static_assert(sizeof(UniformBlockBindingRequest) == 40);
+
+struct BindBufferBaseRequest {
+    CommandHeader hdr;
+    uint32_t target;
+    uint32_t index;
+    uint32_t buffer;
+    uint32_t reserved;
+};
+static_assert(sizeof(BindBufferBaseRequest) == 40);
+
+struct FramebufferTexture2DRequest {
+    CommandHeader hdr;
+    uint32_t target;
+    uint32_t attachment;
+    uint32_t textarget;
+    uint32_t texture;
+    int32_t level;
+    uint32_t reserved;
+};
+static_assert(sizeof(FramebufferTexture2DRequest) == 48);
+
+struct SwapBuffersRequest {
+    CommandHeader hdr;
+    int32_t width;
+    int32_t height;
+};
+static_assert(sizeof(SwapBuffersRequest) == 32);
+
 constexpr uint32_t kCapGl32 = 1u << 0;
 
 constexpr size_t min_command_size(Op op) {
@@ -231,6 +359,8 @@ constexpr size_t min_command_size(Op op) {
         case Op::CreateProgram:
         case Op::GenBuffers:
         case Op::GenVertexArrays:
+        case Op::GenTextures:
+        case Op::GenFramebuffers:
             return sizeof(CommandHeader);
         case Op::CreateContext:
             return sizeof(CreateContextRequest);
@@ -249,6 +379,14 @@ constexpr size_t min_command_size(Op op) {
         case Op::DeleteVertexArrays:
         case Op::BindVertexArray:
         case Op::EnableVertexAttribArray:
+        case Op::Enable:
+        case Op::Disable:
+        case Op::DepthFunc:
+        case Op::DeleteTextures:
+        case Op::BindTexture:
+        case Op::ActiveTexture:
+        case Op::DeleteFramebuffers:
+        case Op::BindFramebuffer:
             return sizeof(HandleRequest);
         case Op::Viewport:
             return sizeof(ViewportRequest);
@@ -270,6 +408,31 @@ constexpr size_t min_command_size(Op op) {
             return sizeof(DrawElementsRequest);
         case Op::ReadPixels:
             return sizeof(ReadPixelsRequest);
+        case Op::BlendFunc:
+            return sizeof(BlendFuncRequest);
+        case Op::TexParameteri:
+            return sizeof(TexParameteriRequest);
+        case Op::TexImage2D:
+            return sizeof(TexImage2DRequest);
+        case Op::GetUniformLocation:
+        case Op::GetUniformBlockIndex:
+            return sizeof(NameLookupRequest);
+        case Op::Uniform1i:
+            return sizeof(Uniform1iRequest);
+        case Op::Uniform1f:
+            return sizeof(Uniform1fRequest);
+        case Op::Uniform4f:
+            return sizeof(Uniform4fRequest);
+        case Op::UniformMatrix4fv:
+            return sizeof(UniformMatrix4fvRequest);
+        case Op::UniformBlockBinding:
+            return sizeof(UniformBlockBindingRequest);
+        case Op::BindBufferBase:
+            return sizeof(BindBufferBaseRequest);
+        case Op::FramebufferTexture2D:
+            return sizeof(FramebufferTexture2DRequest);
+        case Op::SwapBuffers:
+            return sizeof(SwapBuffersRequest);
     }
     return 0;
 }

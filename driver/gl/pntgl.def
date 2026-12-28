@@ -3,8 +3,13 @@ EXPORTS
     pntglConnect
     pntglDisconnect
     pntglGetCaps
+    pntglIsGl32Available
     wglGetExtensionsStringARB
     wglCreateContextAttribsARB
+    wglCreateContext
+    wglGetCurrentContext
+    wglGetCurrentDC
     wglMakeCurrent
     wglDeleteContext
     wglGetProcAddress
+    SwapBuffers
