@@ -373,20 +373,6 @@ const char* WINAPI wglGetExtensionsStringARB(HDC) {
     return pntgl::wgl_extensions_string();
 }
 
-HGLRC WINAPI wglCreateContext(HDC hdc) {
-    return wglCreateContextAttribsARB(hdc, nullptr, nullptr);
-}
-
-HGLRC WINAPI wglGetCurrentContext() {
-    std::lock_guard lk(g_mu);
-    return g_client ? reinterpret_cast<HGLRC>(static_cast<uintptr_t>(g_client->current_context())) : nullptr;
-}
-
-HDC WINAPI wglGetCurrentDC() {
-    std::lock_guard lk(g_mu);
-    return g_current_dc;
-}
-
 HGLRC WINAPI wglCreateContextAttribsARB(HDC, HGLRC, const int* attrib_list) {
     int major = 3, minor = 2, profile = static_cast<int>(pntgl::proto::ProfileMask::Core);
     if (attrib_list) {
@@ -402,6 +388,20 @@ HGLRC WINAPI wglCreateContextAttribsARB(HDC, HGLRC, const int* attrib_list) {
     uint32_t ctx = 0;
     if (!c->create_context(major, minor, static_cast<uint32_t>(profile), 64, 64, ctx)) return nullptr;
     return reinterpret_cast<HGLRC>(static_cast<uintptr_t>(ctx));
+}
+
+HGLRC WINAPI wglCreateContext(HDC hdc) {
+    return wglCreateContextAttribsARB(hdc, nullptr, nullptr);
+}
+
+HGLRC WINAPI wglGetCurrentContext() {
+    std::lock_guard lk(g_mu);
+    return g_client ? reinterpret_cast<HGLRC>(static_cast<uintptr_t>(g_client->current_context())) : nullptr;
+}
+
+HDC WINAPI wglGetCurrentDC() {
+    std::lock_guard lk(g_mu);
+    return g_current_dc;
 }
 
 BOOL WINAPI wglMakeCurrent(HDC hdc, HGLRC hglrc) {
