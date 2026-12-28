@@ -4,9 +4,12 @@
 // before adding the Windows ICD / GLSL translation layer.
 //
 // Usage:
-//   pntgl --probe      prints vendor, renderer, version, glsl, GL 3.2+ capabilities, ok
+//   pntgl --probe      prints vendor, renderer, version, glsl, GL 3.2+ status, ok (via PTGL GetCaps)
 //   pntgl --triangle   renders a 64x64 offscreen red triangle and verifies pixels
 //   pntgl --gl32       runs an OpenGL 3.2+ (GLSL 150/330) VAO+VBO+UBO+texture test
+//   pntgl --ipc-test   renders through dispatch_command() end-to-end on native libGLESv3
+//   pntgl --serve      serves framed PTGL commands on stdin/stdout directly on the phone's GPU
+#include "gl_dispatch.hpp"
 #include "glsl_es.hpp"
 
 #include <EGL/egl.h>
@@ -15,6 +18,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <unordered_map>
 #include <vector>
 
 namespace {
@@ -113,30 +117,329 @@ GLuint compile_shader(GLenum type, const char* src) {
     return sh;
 }
 
+void copy_cstr(char* dst, size_t cap, const char* src) {
+    if (!dst || !cap) return;
+    if (!src) src = "unknown";
+    std::strncpy(dst, src, cap - 1);
+    dst[cap - 1] = '\0';
+}
+
+// Native Android OpenGL ES 3.x backend wired directly to libEGL/libGLESv3 (no VM/JIT).
+class NativeGlesBackend final : public pntgl::GlBackend {
+public:
+    explicit NativeGlesBackend(EglContext& egl) : egl_(egl) {}
+
+    pntgl::proto::Status get_caps(pntgl::proto::CapsResponse& out) override {
+        const auto str = [](GLenum e) {
+            const GLubyte* s = glGetString(e);
+            return s ? reinterpret_cast<const char*>(s) : "unknown";
+        };
+        GLint major = 0, minor = 0, max_tex = 0, max_ubo = 0;
+        GLint max_attribs = 0, max_draw_buffers = 0, max_combined_tex = 0, max_samples = 0;
+        glGetIntegerv(GL_MAJOR_VERSION, &major);
+        glGetIntegerv(GL_MINOR_VERSION, &minor);
+        glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max_tex);
+        glGetIntegerv(GL_MAX_UNIFORM_BLOCK_SIZE, &max_ubo);
+        glGetIntegerv(GL_MAX_VERTEX_ATTRIBS, &max_attribs);
+        glGetIntegerv(GL_MAX_DRAW_BUFFERS, &max_draw_buffers);
+        glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &max_combined_tex);
+        glGetIntegerv(GL_MAX_SAMPLES, &max_samples);
+
+        out.gles_major = major;
+        out.gles_minor = minor;
+        pntgl::map_desktop_gl_version(major, minor, max_attribs, max_draw_buffers, out.gl_major, out.gl_minor);
+        out.max_texture_size = max_tex;
+        out.max_ubo_size = max_ubo;
+        out.max_vertex_attribs = max_attribs;
+        out.max_draw_buffers = max_draw_buffers;
+        out.max_combined_tex_units = max_combined_tex;
+        out.max_samples = max_samples;
+        out.flags = pntgl::is_gl32_capable(major, minor, max_attribs, max_draw_buffers) ? pntgl::proto::kCapGl32 : 0;
+        copy_cstr(out.vendor, sizeof(out.vendor), str(GL_VENDOR));
+        copy_cstr(out.renderer, sizeof(out.renderer), str(GL_RENDERER));
+        copy_cstr(out.version, sizeof(out.version), str(GL_VERSION));
+        copy_cstr(out.glsl, sizeof(out.glsl), str(GL_SHADING_LANGUAGE_VERSION));
+        return pntgl::proto::Status::Ok;
+    }
+
+    pntgl::proto::Status create_context(const pntgl::proto::CreateContextRequest& req, uint32_t& out_ctx) override {
+        GLint major = 0, minor = 0, max_attribs = 0, max_draw_buffers = 0;
+        glGetIntegerv(GL_MAJOR_VERSION, &major);
+        glGetIntegerv(GL_MINOR_VERSION, &minor);
+        glGetIntegerv(GL_MAX_VERTEX_ATTRIBS, &max_attribs);
+        glGetIntegerv(GL_MAX_DRAW_BUFFERS, &max_draw_buffers);
+        if (req.req_major >= 3 && req.req_minor >= 2 &&
+            !pntgl::is_gl32_capable(major, minor, max_attribs, max_draw_buffers)) {
+            return pntgl::proto::Status::Unsupported;
+        }
+        (void)egl_;
+        out_ctx = 1u;
+        return pntgl::proto::Status::Ok;
+    }
+
+    pntgl::proto::Status destroy_context(uint32_t ctx) override {
+        return ctx == 1u ? pntgl::proto::Status::Ok : pntgl::proto::Status::BadContext;
+    }
+
+    pntgl::proto::Status make_current(uint32_t ctx) override {
+        return (ctx == 0u || ctx == 1u) ? pntgl::proto::Status::Ok : pntgl::proto::Status::BadContext;
+    }
+
+    uint32_t get_error() override { return static_cast<uint32_t>(glGetError()); }
+    void viewport(int32_t x, int32_t y, int32_t w, int32_t h) override { glViewport(x, y, w, h); }
+    void clear_color(float r, float g, float b, float a) override { glClearColor(r, g, b, a); }
+    void clear(uint32_t mask) override { glClear(static_cast<GLbitfield>(mask)); }
+    void finish() override { glFinish(); }
+    void flush() override { glFlush(); }
+
+    uint32_t create_shader(uint32_t shader_type) override {
+        const GLuint sh = glCreateShader(static_cast<GLenum>(shader_type));
+        if (sh) shader_types_[sh] = shader_type;
+        return sh;
+    }
+    void delete_shader(uint32_t shader) override {
+        shader_types_.erase(shader);
+        glDeleteShader(shader);
+    }
+    pntgl::proto::Status shader_source(uint32_t shader, const char* src, size_t len) override {
+        auto it = shader_types_.find(shader);
+        if (it == shader_types_.end()) return pntgl::proto::Status::InvalidArg;
+        const bool is_frag = it->second == GL_FRAGMENT_SHADER;
+        const std::string translated = pntgl::translate_glsl_to_es3(std::string(src, len), is_frag);
+        const char* ptr = translated.c_str();
+        const GLint slen = static_cast<GLint>(translated.size());
+        glShaderSource(shader, 1, &ptr, &slen);
+        return pntgl::proto::Status::Ok;
+    }
+    pntgl::proto::Status compile_shader(uint32_t shader) override {
+        glCompileShader(shader);
+        GLint ok = 0;
+        glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
+        return ok ? pntgl::proto::Status::Ok : pntgl::proto::Status::CompileError;
+    }
+
+    uint32_t create_program() override { return glCreateProgram(); }
+    void delete_program(uint32_t program) override { glDeleteProgram(program); }
+    void attach_shader(uint32_t program, uint32_t shader) override { glAttachShader(program, shader); }
+    pntgl::proto::Status link_program(uint32_t program) override {
+        glLinkProgram(program);
+        GLint ok = 0;
+        glGetProgramiv(program, GL_LINK_STATUS, &ok);
+        return ok ? pntgl::proto::Status::Ok : pntgl::proto::Status::LinkError;
+    }
+    void use_program(uint32_t program) override { glUseProgram(program); }
+
+    uint32_t gen_buffer() override {
+        GLuint id = 0;
+        glGenBuffers(1, &id);
+        return id;
+    }
+    void delete_buffer(uint32_t buf) override { glDeleteBuffers(1, &buf); }
+    void bind_buffer(uint32_t target, uint32_t buf) override { glBindBuffer(static_cast<GLenum>(target), buf); }
+    pntgl::proto::Status buffer_data(uint32_t target, uint32_t usage, const void* data, size_t len) override {
+        glBufferData(static_cast<GLenum>(target), static_cast<GLsizeiptr>(len), data, static_cast<GLenum>(usage));
+        return pntgl::proto::Status::Ok;
+    }
+
+    uint32_t gen_vertex_array() override {
+        GLuint id = 0;
+        glGenVertexArrays(1, &id);
+        return id;
+    }
+    void delete_vertex_array(uint32_t vao) override { glDeleteVertexArrays(1, &vao); }
+    void bind_vertex_array(uint32_t vao) override { glBindVertexArray(vao); }
+    void enable_vertex_attrib_array(uint32_t index) override { glEnableVertexAttribArray(index); }
+    void vertex_attrib_pointer(const pntgl::proto::VertexAttribPointerRequest& req) override {
+        glVertexAttribPointer(req.index, req.size, static_cast<GLenum>(req.type),
+                              req.normalized ? GL_TRUE : GL_FALSE, req.stride,
+                              reinterpret_cast<const void*>(static_cast<uintptr_t>(req.offset)));
+    }
+
+    void draw_arrays(uint32_t mode, int32_t first, int32_t count) override {
+        glDrawArrays(static_cast<GLenum>(mode), first, count);
+    }
+    void draw_elements(uint32_t mode, int32_t count, uint32_t type, uint32_t offset) override {
+        glDrawElements(static_cast<GLenum>(mode), count, static_cast<GLenum>(type),
+                       reinterpret_cast<const void*>(static_cast<uintptr_t>(offset)));
+    }
+    pntgl::proto::Status read_pixels(const pntgl::proto::ReadPixelsRequest& req,
+                                     std::vector<uint8_t>& out_rgba) override {
+        if (req.format != GL_RGBA || req.type != GL_UNSIGNED_BYTE) {
+            return pntgl::proto::Status::Unsupported;
+        }
+        const size_t bytes = static_cast<size_t>(req.width) * static_cast<size_t>(req.height) * 4u;
+        out_rgba.assign(bytes, 0);
+        glReadPixels(req.x, req.y, req.width, req.height, GL_RGBA, GL_UNSIGNED_BYTE, out_rgba.data());
+        return pntgl::proto::Status::Ok;
+    }
+
+private:
+    EglContext& egl_;
+    std::unordered_map<uint32_t, uint32_t> shader_types_;
+};
+
 int run_probe(EglContext& egl) {
     if (!egl.init(1, 1)) return 1;
-    const auto str = [](GLenum e) {
-        const GLubyte* s = glGetString(e);
-        return s ? reinterpret_cast<const char*>(s) : "unknown";
-    };
-    GLint major = 0, minor = 0, max_tex = 0, max_ubo = 0;
-    GLint max_attribs = 0, max_draw_buffers = 0, max_combined_tex = 0, max_samples = 0;
-    glGetIntegerv(GL_MAJOR_VERSION, &major);
-    glGetIntegerv(GL_MINOR_VERSION, &minor);
-    glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max_tex);
-    glGetIntegerv(GL_MAX_UNIFORM_BLOCK_SIZE, &max_ubo);
-    glGetIntegerv(GL_MAX_VERTEX_ATTRIBS, &max_attribs);
-    glGetIntegerv(GL_MAX_DRAW_BUFFERS, &max_draw_buffers);
-    glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &max_combined_tex);
-    glGetIntegerv(GL_MAX_SAMPLES, &max_samples);
-    const bool gl32_capable = major >= 3 && max_attribs >= 16 && max_draw_buffers >= 4;
+    NativeGlesBackend backend(egl);
+    pntgl::proto::CommandHeader req{};
+    req.magic = pntgl::proto::kMagic;
+    req.version = pntgl::proto::kVersion;
+    req.op = pntgl::proto::Op::GetCaps;
+    req.size = sizeof(req);
+    std::vector<uint8_t> resp;
+    if (pntgl::dispatch_command(&req, sizeof(req), backend, resp) != pntgl::proto::Status::Ok ||
+        resp.size() < sizeof(pntgl::proto::CapsResponse)) {
+        std::puts("no: PTGL GetCaps failed");
+        return 1;
+    }
+    pntgl::proto::CapsResponse caps{};
+    std::memcpy(&caps, resp.data(), sizeof(caps));
+    const std::string desktop_ver = pntgl::format_gl_version(caps);
     std::printf(
         "vendor %s\nrenderer %s\nversion %s\nglsl %s\ngles %d.%d\n"
-        "gl_32_capable %s\nmax_texture %d\nmax_ubo %d\nmax_vertex_attribs %d\n"
-        "max_draw_buffers %d\nmax_combined_tex_units %d\nmax_samples %d\nok\n",
-        str(GL_VENDOR), str(GL_RENDERER), str(GL_VERSION), str(GL_SHADING_LANGUAGE_VERSION),
-        major, minor, gl32_capable ? "yes" : "no", max_tex, max_ubo, max_attribs,
-        max_draw_buffers, max_combined_tex, max_samples);
+        "desktop_gl %s\ngl_32_capable %s\nmax_texture %d\nmax_ubo %d\n"
+        "max_vertex_attribs %d\nmax_draw_buffers %d\nmax_combined_tex_units %d\nmax_samples %d\nok\n",
+        caps.vendor, caps.renderer, caps.version, caps.glsl, caps.gles_major, caps.gles_minor,
+        desktop_ver.c_str(), (caps.flags & pntgl::proto::kCapGl32) ? "yes" : "no",
+        caps.max_texture_size, caps.max_ubo_size, caps.max_vertex_attribs,
+        caps.max_draw_buffers, caps.max_combined_tex_units, caps.max_samples);
+    return 0;
+}
+
+int run_ipc_test(EglContext& egl) {
+    if (!egl.init(kSize, kSize)) return 1;
+    NativeGlesBackend backend(egl);
+    std::vector<uint8_t> resp;
+
+    auto send = [&](const void* pkt, size_t len) -> pntgl::proto::Status {
+        return pntgl::dispatch_command(pkt, len, backend, resp);
+    };
+    auto handle_of = [&]() -> uint32_t {
+        pntgl::proto::HandleResponse hr{};
+        if (resp.size() < sizeof(hr)) return 0;
+        std::memcpy(&hr, resp.data(), sizeof(hr));
+        return hr.handle;
+    };
+
+    pntgl::proto::CreateContextRequest cc{};
+    cc.hdr = {pntgl::proto::kMagic, pntgl::proto::kVersion, pntgl::proto::Op::CreateContext, sizeof(cc), 0, 0};
+    cc.req_major = 3;
+    cc.req_minor = 2;
+    cc.profile_mask = static_cast<uint32_t>(pntgl::proto::ProfileMask::Core);
+    if (send(&cc, sizeof(cc)) != pntgl::proto::Status::Ok) {
+        std::puts("no: CreateContext(3.2) failed");
+        return 1;
+    }
+
+    auto make_shader = [&](uint32_t type, const char* src) -> uint32_t {
+        pntgl::proto::HandleRequest cr{};
+        cr.hdr = {pntgl::proto::kMagic, pntgl::proto::kVersion, pntgl::proto::Op::CreateShader, sizeof(cr), 1, 0};
+        cr.arg0 = type;
+        if (send(&cr, sizeof(cr)) != pntgl::proto::Status::Ok) return 0;
+        const uint32_t sh = handle_of();
+        const size_t slen = std::strlen(src);
+        std::vector<uint8_t> spkt(sizeof(pntgl::proto::ShaderSourceRequest) + slen);
+        pntgl::proto::ShaderSourceRequest sr{};
+        sr.hdr = {pntgl::proto::kMagic, pntgl::proto::kVersion, pntgl::proto::Op::ShaderSource,
+                  static_cast<uint32_t>(spkt.size()), 1, 0};
+        sr.shader = sh;
+        sr.byte_length = static_cast<uint32_t>(slen);
+        std::memcpy(spkt.data(), &sr, sizeof(sr));
+        std::memcpy(spkt.data() + sizeof(sr), src, slen);
+        if (send(spkt.data(), spkt.size()) != pntgl::proto::Status::Ok) return 0;
+        pntgl::proto::HandleRequest comp{};
+        comp.hdr = {pntgl::proto::kMagic, pntgl::proto::kVersion, pntgl::proto::Op::CompileShader, sizeof(comp), 1, 0};
+        comp.handle = sh;
+        return send(&comp, sizeof(comp)) == pntgl::proto::Status::Ok ? sh : 0;
+    };
+
+    const uint32_t vs = make_shader(
+        GL_VERTEX_SHADER,
+        "#version 330 core\n"
+        "void main() {\n"
+        "    vec2 p = vec2(0.0, 0.6);\n"
+        "    if (gl_VertexID == 0) p = vec2(-0.6, -0.6);\n"
+        "    else if (gl_VertexID == 1) p = vec2(0.6, -0.6);\n"
+        "    gl_Position = vec4(p, 0.0, 1.0);\n"
+        "}\n");
+    const uint32_t fs = vs ? make_shader(
+        GL_FRAGMENT_SHADER,
+        "#version 330 core\n"
+        "out vec4 outColor;\n"
+        "void main() { outColor = vec4(1.0, 0.0, 0.0, 1.0); }\n") : 0;
+    if (!vs || !fs) {
+        std::puts("no: ipc shader compile failed");
+        return 1;
+    }
+
+    pntgl::proto::CommandHeader cp{pntgl::proto::kMagic, pntgl::proto::kVersion, pntgl::proto::Op::CreateProgram, sizeof(pntgl::proto::CommandHeader), 1, 0};
+    if (send(&cp, sizeof(cp)) != pntgl::proto::Status::Ok) return 1;
+    const uint32_t prog = handle_of();
+    for (uint32_t sh : {vs, fs}) {
+        pntgl::proto::AttachShaderRequest ar{};
+        ar.hdr = {pntgl::proto::kMagic, pntgl::proto::kVersion, pntgl::proto::Op::AttachShader, sizeof(ar), 1, 0};
+        ar.program = prog;
+        ar.shader = sh;
+        send(&ar, sizeof(ar));
+    }
+    pntgl::proto::HandleRequest lr{{pntgl::proto::kMagic, pntgl::proto::kVersion, pntgl::proto::Op::LinkProgram, sizeof(pntgl::proto::HandleRequest), 1, 0}, prog, 0};
+    if (send(&lr, sizeof(lr)) != pntgl::proto::Status::Ok) {
+        std::puts("no: ipc program link failed");
+        return 1;
+    }
+    pntgl::proto::CommandHeader gvao{pntgl::proto::kMagic, pntgl::proto::kVersion, pntgl::proto::Op::GenVertexArrays, sizeof(pntgl::proto::CommandHeader), 1, 0};
+    send(&gvao, sizeof(gvao));
+    const uint32_t vao = handle_of();
+    pntgl::proto::HandleRequest bvao{{pntgl::proto::kMagic, pntgl::proto::kVersion, pntgl::proto::Op::BindVertexArray, sizeof(pntgl::proto::HandleRequest), 1, 0}, vao, 0};
+    send(&bvao, sizeof(bvao));
+    pntgl::proto::ViewportRequest vp{{pntgl::proto::kMagic, pntgl::proto::kVersion, pntgl::proto::Op::Viewport, sizeof(pntgl::proto::ViewportRequest), 1, 0}, 0, 0, kSize, kSize};
+    send(&vp, sizeof(vp));
+    pntgl::proto::ClearColorRequest clr{{pntgl::proto::kMagic, pntgl::proto::kVersion, pntgl::proto::Op::ClearColor, sizeof(pntgl::proto::ClearColorRequest), 1, 0}, 0.0f, 0.0f, 0.0f, 1.0f};
+    send(&clr, sizeof(clr));
+    pntgl::proto::ClearRequest cm{{pntgl::proto::kMagic, pntgl::proto::kVersion, pntgl::proto::Op::Clear, sizeof(pntgl::proto::ClearRequest), 1, 0}, GL_COLOR_BUFFER_BIT, 0};
+    send(&cm, sizeof(cm));
+    pntgl::proto::HandleRequest up{{pntgl::proto::kMagic, pntgl::proto::kVersion, pntgl::proto::Op::UseProgram, sizeof(pntgl::proto::HandleRequest), 1, 0}, prog, 0};
+    send(&up, sizeof(up));
+    pntgl::proto::DrawArraysRequest da{{pntgl::proto::kMagic, pntgl::proto::kVersion, pntgl::proto::Op::DrawArrays, sizeof(pntgl::proto::DrawArraysRequest), 1, 0}, GL_TRIANGLES, 0, 3, 0};
+    send(&da, sizeof(da));
+    pntgl::proto::CommandHeader fin{pntgl::proto::kMagic, pntgl::proto::kVersion, pntgl::proto::Op::Finish, sizeof(pntgl::proto::CommandHeader), 1, 0};
+    send(&fin, sizeof(fin));
+    pntgl::proto::ReadPixelsRequest rp{{pntgl::proto::kMagic, pntgl::proto::kVersion, pntgl::proto::Op::ReadPixels, sizeof(pntgl::proto::ReadPixelsRequest), 1, 0}, 0, 0, kSize, kSize, GL_RGBA, GL_UNSIGNED_BYTE};
+    if (send(&rp, sizeof(rp)) != pntgl::proto::Status::Ok) {
+        std::puts("no: ipc ReadPixels failed");
+        return 1;
+    }
+
+    const size_t base = sizeof(pntgl::proto::ResponseHeader);
+    const size_t center_off = base + (static_cast<size_t>(kSize / 2) * kSize + (kSize / 2)) * 4;
+    const uint8_t cr = resp[center_off], cg = resp[center_off + 1], cb = resp[center_off + 2];
+    const uint8_t br = resp[base], bg = resp[base + 1], bb = resp[base + 2];
+    std::printf("center %u,%u,%u\ncorner %u,%u,%u\n", cr, cg, cb, br, bg, bb);
+    if (cr > 200 && cg < 50 && cb < 50 && br < 50 && bg < 50 && bb < 50) {
+        std::puts("ipc ok");
+        return 0;
+    }
+    std::puts("no: unexpected ipc pixels");
+    return 1;
+}
+
+int run_serve(EglContext& egl) {
+    if (!egl.init(kSize, kSize)) return 1;
+    NativeGlesBackend backend(egl);
+    std::vector<uint8_t> req_buf;
+    std::vector<uint8_t> resp_buf;
+    while (true) {
+        pntgl::proto::CommandHeader hdr{};
+        if (std::fread(&hdr, 1, sizeof(hdr), stdin) != sizeof(hdr)) break;
+        if (hdr.size < sizeof(hdr) || hdr.size - sizeof(hdr) > pntgl::proto::kMaxPayloadBytes) break;
+        req_buf.resize(hdr.size);
+        std::memcpy(req_buf.data(), &hdr, sizeof(hdr));
+        const size_t tail = hdr.size - sizeof(hdr);
+        if (tail && std::fread(req_buf.data() + sizeof(hdr), 1, tail, stdin) != tail) break;
+        pntgl::dispatch_command(req_buf.data(), req_buf.size(), backend, resp_buf);
+        if (std::fwrite(resp_buf.data(), 1, resp_buf.size(), stdout) != resp_buf.size()) break;
+        std::fflush(stdout);
+    }
     return 0;
 }
 
@@ -372,6 +675,12 @@ int main(int argc, char** argv) {
     }
     if (argc > 1 && std::strcmp(argv[1], "--gl32") == 0) {
         return run_gl32_test(egl);
+    }
+    if (argc > 1 && std::strcmp(argv[1], "--ipc-test") == 0) {
+        return run_ipc_test(egl);
+    }
+    if (argc > 1 && std::strcmp(argv[1], "--serve") == 0) {
+        return run_serve(egl);
     }
     return run_probe(egl);
 }
