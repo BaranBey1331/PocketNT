@@ -1,0 +1,17 @@
+services:
+  pocketnt:
+    platform: linux/arm64
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    cap_add:
+      - SYS_PTRACE
+      - SYS_NICE
+    security_opt:
+      - seccomp=unconfined
+    environment:
+      - PNT_DIR=/work
+    volumes:
+      - ./pnt:/work
+    stdin_open: true
+    tty: true
