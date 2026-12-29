@@ -19,6 +19,10 @@
 #include <unordered_map>
 
 #include "boot.hpp"
+
+#ifndef SS_AUTODISARM
+#define SS_AUTODISARM (1U << 31)
+#endif
 #include "debug.hpp"
 #include "console.hpp"
 #include "image.hpp"
