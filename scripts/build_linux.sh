@@ -30,9 +30,18 @@ cp "$BUILD_DIR/pocketnt" "$STAGE/pocketnt"
 cp "$BUILD_DIR/pntsetup" "$STAGE/pntsetup"
 chmod +x "$STAGE/pocketnt" "$STAGE/pntsetup"
 
+# Build the native X11 desktop window frontend when libX11 headers are available.
+if [ -f /usr/include/X11/Xlib.h ]; then
+    "${CXX:-clang++}" -std=c++20 -O2 -Wall -Wextra -fno-rtti linux/pntwindow.cpp -o "$STAGE/pntwindow" -lX11
+    chmod +x "$STAGE/pntwindow"
+    echo "[linux] built $STAGE/pntwindow"
+else
+    echo "[linux] note: libX11 headers not found; skipping pntwindow" >&2
+fi
+
 cp scripts/local/tzdata.py scripts/local/adb "$STAGE/scripts/local/"
-cp scripts/test_local.sh scripts/test_device.sh "$STAGE/scripts/"
-chmod +x "$STAGE/scripts/local/tzdata.py" "$STAGE/scripts/local/adb" "$STAGE/scripts/test_local.sh" "$STAGE/scripts/test_device.sh"
+cp scripts/test_local.sh scripts/test_device.sh scripts/run_linux_x64.sh "$STAGE/scripts/"
+chmod +x "$STAGE/scripts/local/tzdata.py" "$STAGE/scripts/local/adb" "$STAGE/scripts/test_local.sh" "$STAGE/scripts/test_device.sh" "$STAGE/scripts/run_linux_x64.sh"
 
 cp docker/Dockerfile docker/docker-compose.yml docker/entrypoint.sh "$STAGE/docker/"
 chmod +x "$STAGE/docker/entrypoint.sh"

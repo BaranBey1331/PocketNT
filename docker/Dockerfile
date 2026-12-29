@@ -7,6 +7,7 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
     ca-certificates \
     clang \
     cmake \
+    libx11-dev \
     lld \
     ninja-build \
     python3 \
@@ -16,6 +17,7 @@ WORKDIR /src
 COPY kernel/ kernel/
 COPY setup/ setup/
 COPY driver/ driver/
+COPY linux/ linux/
 
 RUN cmake -S kernel -B build -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
@@ -23,7 +25,8 @@ RUN cmake -S kernel -B build -G Ninja \
     -DCMAKE_ASM_COMPILER=clang \
     -DCMAKE_CXX_FLAGS_RELEASE="-O3 -DNDEBUG -fomit-frame-pointer -pipe" \
     -DCMAKE_EXE_LINKER_FLAGS_RELEASE="-fuse-ld=lld" \
-    && cmake --build build --target pocketnt pntsetup --parallel "$(nproc)"
+    && cmake --build build --target pocketnt pntsetup --parallel "$(nproc)" \
+    && clang++ -std=c++20 -O2 -Wall -Wextra -fno-rtti linux/pntwindow.cpp -o build/pntwindow -lX11
 
 FROM --platform=linux/arm64 ubuntu:24.04 AS runtime
 
@@ -57,13 +60,14 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
 WORKDIR /opt/pocketnt
 COPY --from=builder /src/build/pocketnt /opt/pocketnt/pocketnt
 COPY --from=builder /src/build/pntsetup /opt/pocketnt/pntsetup
+COPY --from=builder /src/build/pntwindow /opt/pocketnt/pntwindow
 COPY scripts/ /opt/pocketnt/scripts/
 COPY tests/guest/ /opt/pocketnt/tests/guest/
 COPY docker/entrypoint.sh /opt/pocketnt/entrypoint.sh
 
 # Match the tzdata layout expected by the static kernel C library.
 RUN python3 /opt/pocketnt/scripts/local/tzdata.py /system/usr/share/zoneinfo/tzdata \
-    && chmod +x /opt/pocketnt/entrypoint.sh /opt/pocketnt/pocketnt /opt/pocketnt/pntsetup
+    && chmod +x /opt/pocketnt/entrypoint.sh /opt/pocketnt/pocketnt /opt/pocketnt/pntsetup /opt/pocketnt/pntwindow
 
 ENV PNT_DIR=/work \
     MOZ_ENABLE_WAYLAND=1 \

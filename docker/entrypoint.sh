@@ -39,6 +39,10 @@ case "$cmd" in
         warn_host_limits
         exec "$PNT_ROOT/pocketnt" "$@"
         ;;
+    desktop)
+        warn_host_limits
+        exec "$PNT_ROOT/pntwindow" --pocketnt "$PNT_ROOT/pocketnt" "$@"
+        ;;
     firefox)
         warn_host_limits
         mkdir -p "$PNT_DIR/firefox-profile"

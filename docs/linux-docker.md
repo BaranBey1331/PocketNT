@@ -83,8 +83,36 @@ docker run --rm --platform linux/arm64 \
   pocketnt-linux run --root /work/rootfs C:\\Windows\\System32\\cmd.exe
 ```
 
+## Open a real desktop window (`pntwindow`)
+
+`linux/pntwindow.cpp` provides a lightweight native X11 window frontend (also works on Wayland via XWayland) that launches `pocketnt`, displays its live 32bpp framebuffer in a desktop window, and forwards mouse movement, clicks, wheel scrolling, and keyboard input:
+
+```bash
+./pntwindow --pocketnt ./pocketnt --size 1280x800 --root /path/to/rootfs
+```
+
+Or via Docker:
+
+```bash
+docker run --rm --platform linux/arm64 \
+  --cap-add=SYS_PTRACE --security-opt seccomp=unconfined \
+  --shm-size=1g \
+  -e DISPLAY="$DISPLAY" \
+  -v /tmp/.X11-unix:/tmp/.X11-unix:ro \
+  -v /path/to/pnt:/work \
+  pocketnt-linux desktop --root /work/rootfs
+```
+
+## Intel/AMD (`x86_64`) Linux PCs
+
+Because `pocketnt` executes **ARM64 Windows machine code natively on the CPU** (using `x18` for the Windows TEB and ARM64 `svc` traps, with no built-in VM/JIT), it cannot execute natively on an `x86_64` CPU. On `x86_64` Linux, use the helper script which enables ARM64 QEMU user-mode emulation via `tonistiigi/binfmt` and runs the exact same container:
+
+```bash
+PNT_DIR=/path/to/pnt ./scripts/run_linux_x64.sh desktop --root /work/rootfs
+```
+
 ## Known Linux-vs-Android differences (help wanted)
 
 - Android-only daemons (`pntgpu`, `pntvk`, `pntgl`, `pntsound`) are skipped when building without `ANDROID`.
 - GPU, sound, and ICMP network guest tests remain excluded in `scripts/test_local.sh`.
-- Host display output for `pocketnt` windows (X11/Wayland) and native Linux Vulkan/EGL backends are not wired yet.
+- `pntwindow` currently uses the `POCKETNT_SCREEN` BMP + `POCKETNT_INPUT` FIFO path; upgrading it to the `--session` zero-copy `memfd` socket and adding native Linux Vulkan/PipeWire backends are open items.

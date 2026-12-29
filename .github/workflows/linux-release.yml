@@ -32,7 +32,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            clang cmake lld ninja-build python3
+            clang cmake lld ninja-build python3 libx11-dev
       - name: Build pocketnt-linux-arm64.tar.gz
         run: ./scripts/build_linux.sh
       - name: Smoke test binary
