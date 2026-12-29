@@ -24,6 +24,7 @@
 #include "../spawn.hpp"
 #include "../syscall.hpp"
 #include "../vm.hpp"
+#include "blend.hpp"
 #include "dcomp.hpp"
 #include "dxgk.hpp"
 #include "gpu.hpp"
@@ -728,10 +729,7 @@ static void to_8_bits(const decltype(Object::what)& a, u64 memory, std::vector<u
             }
         } else if (a.format >= 23) {
             const u32* in = gp<u32>(memory + u64(y) * a.pitch);
-            for (u32 x = 0; x < a.width; ++x) {
-                const u32 v = in[x];
-                to[x] = (v >> 30) * 0x55000000u | (v >> 2 & 0xFF) << 16 | (v >> 12 & 0xFF) << 8 | (v >> 22 & 0xFF);
-            }
+            unpack_10bit_row(to, in, a.width);
         } else {
             const __fp16* in = gp<__fp16>(memory + u64(y) * a.pitch);
             auto level = [&](float v) { return u32{curve[static_cast<size_t>(v > 0 ? std::min(v, 1.0f) * 4096 : 0)]}; };

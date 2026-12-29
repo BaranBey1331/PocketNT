@@ -143,6 +143,27 @@ inline void swap_rb_row(u32* out, const u32* in, i32 n, u32 opaque) {
     }
 }
 
+// Unpacks R10G10B10A2 pixels to B8G8R8A8 (bit-exact with scalar shift/scale).
+inline void unpack_10bit_row(u32* to, const u32* in, u32 n) {
+    u32 x = 0;
+#if defined(__ARM_NEON)
+    const uint32x4_t vm = vdupq_n_u32(0xFF);
+    const uint32x4_t v55 = vdupq_n_u32(0x55000000u);
+    for (; x + 4 <= n; x += 4) {
+        const uint32x4_t v = vld1q_u32(in + x);
+        const uint32x4_t a = vmulq_u32(vshrq_n_u32(v, 30), v55);
+        const uint32x4_t r = vshlq_n_u32(vandq_u32(vshrq_n_u32(v, 2), vm), 16);
+        const uint32x4_t g = vshlq_n_u32(vandq_u32(vshrq_n_u32(v, 12), vm), 8);
+        const uint32x4_t b = vandq_u32(vshrq_n_u32(v, 22), vm);
+        vst1q_u32(to + x, vorrq_u32(vorrq_u32(a, r), vorrq_u32(g, b)));
+    }
+#endif
+    for (; x < n; ++x) {
+        const u32 v = in[x];
+        to[x] = (v >> 30) * 0x55000000u | (v >> 2 & 0xFF) << 16 | (v >> 12 & 0xFF) << 8 | (v >> 22 & 0xFF);
+    }
+}
+
 // Branchless ternary raster operation (bit-exact across all 256 ROP3 codes).
 inline u32 rop3_fast(u32 code, u32 p, u32 s, u32 d) {
     const u32 np = ~p, ns = ~s, nd = ~d;
