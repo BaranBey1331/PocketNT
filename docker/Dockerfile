@@ -27,29 +27,31 @@ RUN cmake -S kernel -B build -G Ninja \
 
 FROM --platform=linux/arm64 ubuntu:24.04 AS runtime
 
+ARG INSTALL_FIREFOX=1
+
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     ca-certificates \
-    curl \
     dbus-x11 \
     fonts-liberation \
     fonts-noto-core \
-    gnupg \
     libasound2t64 \
     libgtk-3-0t64 \
     libx11-xcb1 \
     python3 \
     tzdata \
     xvfb \
-    && install -d -m 0755 /etc/apt/keyrings \
-    && curl -fsSL https://packages.mozilla.org/apt/repo-signing-key.gpg \
-        | gpg --dearmor -o /etc/apt/keyrings/packages.mozilla.org.gpg \
-    && echo "deb [signed-by=/etc/apt/keyrings/packages.mozilla.org.gpg] https://packages.mozilla.org/apt mozilla main" \
-        > /etc/apt/sources.list.d/mozilla.list \
-    && printf "Package: *\nPin: origin packages.mozilla.org\nPin-Priority: 1000\n" \
-        > /etc/apt/preferences.d/mozilla \
-    && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-    firefox \
-    && apt-get purge -y --auto-remove curl gnupg \
+    && if [ "$INSTALL_FIREFOX" = "1" ]; then \
+        DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends curl gnupg \
+        && install -d -m 0755 /etc/apt/keyrings \
+        && curl -fsSL https://packages.mozilla.org/apt/repo-signing-key.gpg \
+            | gpg --dearmor -o /etc/apt/keyrings/packages.mozilla.org.gpg \
+        && echo "deb [signed-by=/etc/apt/keyrings/packages.mozilla.org.gpg] https://packages.mozilla.org/apt mozilla main" \
+            > /etc/apt/sources.list.d/mozilla.list \
+        && printf "Package: *\nPin: origin packages.mozilla.org\nPin-Priority: 1000\n" \
+            > /etc/apt/preferences.d/mozilla \
+        && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends firefox \
+        && apt-get purge -y --auto-remove curl gnupg; \
+    fi \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /opt/pocketnt

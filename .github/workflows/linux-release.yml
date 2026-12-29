@@ -1,0 +1,48 @@
+# Builds the standalone ARM64 Linux release archive (pocketnt-linux-arm64.tar.gz) sharing the
+# exact same static NT kernel (kernel/) used on Android. Never bundles any Windows files.
+name: Linux release
+on:
+  push:
+    tags: ["v*"]
+    branches: ["main"]
+    paths:
+      - "kernel/**"
+      - "setup/**"
+      - "docker/**"
+      - "scripts/build_linux.sh"
+      - ".github/workflows/linux-release.yml"
+  pull_request:
+    paths:
+      - "docker/**"
+      - "scripts/build_linux.sh"
+      - ".github/workflows/linux-release.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-arm64:
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            clang cmake lld ninja-build python3
+      - name: Build pocketnt-linux-arm64.tar.gz
+        run: ./scripts/build_linux.sh
+      - name: Smoke test binary
+        run: |
+          file build/release/pocketnt-linux-arm64/pocketnt
+          build/release/pocketnt-linux-arm64/pocketnt --help || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pocketnt-linux-arm64
+          path: |
+            build/release/pocketnt-linux-arm64.tar.gz
+            build/release/SHA256SUMS
+          retention-days: 30

@@ -4,12 +4,30 @@ PocketNT's `pocketnt` NT kernel is already a single static ARM64 binary with no 
 
 > **Clean room:** No Windows files are ever included in the Docker image. Mount your own prepared `rootfs/` directory at `/work`.
 
-## Build
+## Standalone ARM64 Linux release (no Docker required)
+
+PocketNT also builds a standalone static tarball (`pocketnt-linux-arm64.tar.gz`) via `.github/workflows/linux-release.yml` or locally on ARM64 Linux:
+
+```bash
+./scripts/build_linux.sh
+```
+
+After extracting `pocketnt-linux-arm64.tar.gz`:
+
+```bash
+sudo ./scripts/local/tzdata.py /system/usr/share/zoneinfo/tzdata
+sudo sysctl -w kernel.yama.ptrace_scope=0
+./run.sh --root /path/to/rootfs C:\\Windows\\System32\\cmd.exe
+```
+
+## Build with Docker
 
 On an ARM64 Linux machine (or with Docker Buildx / QEMU on x86_64):
 
 ```bash
 docker build -f docker/Dockerfile -t pocketnt-linux .
+# Optional: omit preinstalled native Firefox for a smaller headless image
+docker build -f docker/Dockerfile --build-arg INSTALL_FIREFOX=0 -t pocketnt-linux-slim .
 ```
 
 The builder compiles the exact same `kernel/` source tree with `-O3 -DNDEBUG -fomit-frame-pointer -pipe -fuse-ld=lld --parallel "$(nproc)"`.
