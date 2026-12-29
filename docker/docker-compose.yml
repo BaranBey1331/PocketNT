@@ -9,9 +9,20 @@ services:
       - SYS_NICE
     security_opt:
       - seccomp=unconfined
+    shm_size: "1g"
+    ulimits:
+      memlock: -1
+      nofile:
+        soft: 65536
+        hard: 65536
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=512m
     environment:
       - PNT_DIR=/work
+      - DISPLAY=${DISPLAY:-}
+      - WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-}
     volumes:
       - ./pnt:/work
+      - /tmp/.X11-unix:/tmp/.X11-unix:ro
     stdin_open: true
     tty: true

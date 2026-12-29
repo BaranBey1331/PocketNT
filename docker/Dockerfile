@@ -1,4 +1,5 @@
-# Multi-stage ARM64 Linux build for PocketNT's shared static NT kernel (`pocketnt`) and `pntsetup`.
+# Multi-stage ARM64 Linux build for PocketNT's shared static NT kernel (`pocketnt`) and `pntsetup`,
+# paired with native ARM64 Firefox (from Mozilla's APT repo, avoiding Ubuntu's snap stub).
 # No Windows files are ever copied or baked into this image; mount your own rootfs/ at /work.
 FROM --platform=linux/arm64 ubuntu:24.04 AS builder
 
@@ -20,14 +21,35 @@ RUN cmake -S kernel -B build -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_CXX_COMPILER=clang++ \
     -DCMAKE_ASM_COMPILER=clang \
-    && cmake --build build --target pocketnt pntsetup
+    -DCMAKE_CXX_FLAGS_RELEASE="-O3 -DNDEBUG -fomit-frame-pointer -pipe" \
+    -DCMAKE_EXE_LINKER_FLAGS_RELEASE="-fuse-ld=lld" \
+    && cmake --build build --target pocketnt pntsetup --parallel "$(nproc)"
 
 FROM --platform=linux/arm64 ubuntu:24.04 AS runtime
 
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     ca-certificates \
+    curl \
+    dbus-x11 \
+    fonts-liberation \
+    fonts-noto-core \
+    gnupg \
+    libasound2t64 \
+    libgtk-3-0t64 \
+    libx11-xcb1 \
     python3 \
     tzdata \
+    xvfb \
+    && install -d -m 0755 /etc/apt/keyrings \
+    && curl -fsSL https://packages.mozilla.org/apt/repo-signing-key.gpg \
+        | gpg --dearmor -o /etc/apt/keyrings/packages.mozilla.org.gpg \
+    && echo "deb [signed-by=/etc/apt/keyrings/packages.mozilla.org.gpg] https://packages.mozilla.org/apt mozilla main" \
+        > /etc/apt/sources.list.d/mozilla.list \
+    && printf "Package: *\nPin: origin packages.mozilla.org\nPin-Priority: 1000\n" \
+        > /etc/apt/preferences.d/mozilla \
+    && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    firefox \
+    && apt-get purge -y --auto-remove curl gnupg \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /opt/pocketnt
@@ -41,7 +63,9 @@ COPY docker/entrypoint.sh /opt/pocketnt/entrypoint.sh
 RUN python3 /opt/pocketnt/scripts/local/tzdata.py /system/usr/share/zoneinfo/tzdata \
     && chmod +x /opt/pocketnt/entrypoint.sh /opt/pocketnt/pocketnt /opt/pocketnt/pntsetup
 
-ENV PNT_DIR=/work
+ENV PNT_DIR=/work \
+    MOZ_ENABLE_WAYLAND=1 \
+    MOZ_DISABLE_CONTENT_SANDBOX=0
 VOLUME ["/work"]
 
 ENTRYPOINT ["/opt/pocketnt/entrypoint.sh"]

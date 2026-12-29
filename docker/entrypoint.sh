@@ -12,6 +12,13 @@ warn_host_limits() {
             echo "[docker] warning: kernel.yama.ptrace_scope=$scope (spawning child Windows processes needs 0 on the host)" >&2
         fi
     fi
+    if [ -d /dev/shm ]; then
+        local shm_mb
+        shm_mb=$(df -Pm /dev/shm | awk 'NR==2 {print $2}' || echo 0)
+        if [ "${shm_mb:-0}" -lt 256 ]; then
+            echo "[docker] warning: /dev/shm is only ${shm_mb}MB; pass --shm-size=1g for better Firefox and multi-process performance" >&2
+        fi
+    fi
 }
 
 cmd="${1:-shell}"
@@ -32,11 +39,22 @@ case "$cmd" in
         warn_host_limits
         exec "$PNT_ROOT/pocketnt" "$@"
         ;;
+    firefox)
+        warn_host_limits
+        mkdir -p "$PNT_DIR/firefox-profile"
+        if [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; then
+            exec firefox --profile "$PNT_DIR/firefox-profile" "$@"
+        else
+            echo "[docker] no DISPLAY/WAYLAND_DISPLAY set; launching headless via xvfb-run" >&2
+            exec xvfb-run -a firefox --profile "$PNT_DIR/firefox-profile" "$@"
+        fi
+        ;;
     setup)
         exec "$PNT_ROOT/pntsetup" "$@"
         ;;
     shell)
         echo "[docker] PocketNT Linux NT kernel ready at $PNT_ROOT/pocketnt (PNT_DIR=$PNT_DIR)"
+        echo "[docker] Native Firefox ready: $(firefox --version 2>/dev/null || echo 'not found')"
         exec /bin/bash "$@"
         ;;
     *)
