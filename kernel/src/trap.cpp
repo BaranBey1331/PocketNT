@@ -15,6 +15,7 @@
 #include <string>
 #include <semaphore.h>
 #include <vector>
+#include <utility>
 #include <unordered_map>
 
 #include "boot.hpp"
